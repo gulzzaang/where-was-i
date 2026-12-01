@@ -151,10 +151,11 @@ export default class Agents extends View {
     if (w.length) run("pane.focus", { pane: w[0].pane });
   }
 
-  // 두 번째 줄: 다음 할 일 → 지금 하는 것 → 하던 일 → 마지막 말
+  // 두 번째 줄: 맡긴 CLI → 다음 할 일 → 지금 하는 것 → 하던 일 → 마지막 말
   wwiSub(a) {
     const i = this.info?.[a.address];
     if (!i) return null;
+    if (i.bg) return { k: "", v: i.bg.label };
     if (i.next) return { k: "다음", v: i.next + (i.left > 1 ? `  (남은 ${i.left})` : "") };
     if (a.status === "working" && i.now) return { k: "지금", v: i.now };
     if (i.doing) return { k: "하던 일", v: i.doing };
@@ -162,25 +163,38 @@ export default class Agents extends View {
     return null;
   }
 
+  // CLI 가 뒤에서 도는 동안(bg)은 herdr 가 done · idle 로 보더라도 「작업 중」으로 본다. blocked 는 그대로.
+  effStatus(a) {
+    const bg = this.info?.[a.address]?.bg;
+    return bg && a.status !== "blocked" ? "working" : a.status;
+  }
+
   // 목록 맨 위 「기다리는 중 · 작업 중」 — where was i 보드와 같은 표기. 오래된 것이 위.
   wwiRows(t, list, name, now) {
-    const at = (a) => this.changed[a.address]?.at || this.info?.[a.address]?.since || now;
-    const sorted = list.filter((a) => WWI_GROUP[a.status]).sort((x, y) => {
-      if (WWI_GROUP[x.status] !== WWI_GROUP[y.status]) return WWI_GROUP[x.status] === "wait" ? -1 : 1;
-      if (x.status !== y.status) return x.status === "blocked" ? -1 : 1;
+    const at = (a) => {
+      const i = this.info?.[a.address];
+      if (i?.bg) return i.bg.since;
+      return this.changed[a.address]?.at ?? i?.since ?? now;
+    };
+    const sorted = list.filter((a) => WWI_GROUP[this.effStatus(a)]).sort((x, y) => {
+      const sx = this.effStatus(x), sy = this.effStatus(y);
+      if (WWI_GROUP[sx] !== WWI_GROUP[sy]) return WWI_GROUP[sx] === "wait" ? -1 : 1;
+      if (sx !== sy) return sx === "blocked" ? -1 : 1;
       return at(x) - at(y);
     });
     const badge = (a) => {
-      const c = t[a.status] ?? t.dim;
-      if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-      if (a.status === "blocked") return div().size(14).flex_none().rounded(4).bg(c + "26").text_size(10.5).font_bold().text_color(c).flex().items_center().justify_center().child("!");
+      const st = this.effStatus(a);
+      const c = t[st] ?? t.dim;
+      if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
+      if (st === "blocked") return div().size(14).flex_none().rounded(4).bg(c + "26").text_size(10.5).font_bold().text_color(c).flex().items_center().justify_center().child("!");
       return div().size(8).flex_none().rounded(4).bg(c);
     };
     const row = (a) => {
       const s = this.wwiSub(a);
+      const st = this.effStatus(a);
       const ms = now - at(a);
-      const word = a.status === "working" ? (ms < 60000 ? "방금 시작" : `${wwiAgo(ms)}째`) : wwiAgo(ms);
-      const urgent = WWI_GROUP[a.status] === "wait" && ms > 10 * 60000;
+      const word = st === "working" ? (ms < 60000 ? "방금 시작" : `${wwiAgo(ms)}째`) : wwiAgo(ms);
+      const urgent = WWI_GROUP[st] === "wait" && ms > 10 * 60000;
       const pic = icon(a.program, 15, t.foreground);
       return v_flex().id(`wwi-${a.address}`).px(8).py(6).gap(2).flex_none().rounded(8)
         .when(a.focused, (el) => el.bg(t.selected))
@@ -192,11 +206,11 @@ export default class Agents extends View {
           .child(div().flex_none().text_size(11).text_color(urgent ? t.blocked : t.dim).child(word))
           .child(badge(a)))
         .when(Boolean(s), (el) => el.child(h_flex().pl(pic ? 23 : 0).gap(5).text_size(11.5).min_w(0)
-          .child(div().flex_none().text_color(t.dim).child(s.k))
+          .when(Boolean(s.k), (x) => x.child(div().flex_none().text_color(t.dim).child(s.k)))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(s.v))));
     };
     return WWI_GROUPS.flatMap((g) => {
-      const m = sorted.filter((a) => WWI_GROUP[a.status] === g.id);
+      const m = sorted.filter((a) => WWI_GROUP[this.effStatus(a)] === g.id);
       const id = `wwi-${g.id}`;
       const open = !this.folded.has(id);
       const head = h_flex().id(`wwi-g-${g.id}`).px(8).pt(10).h(30).flex_none().gap(6).items_center()

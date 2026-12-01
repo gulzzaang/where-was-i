@@ -46,6 +46,15 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 - 카드 아래 「대화 N개」를 누르면 그 작업에 묶인 대화(내 말 · 바로 앞 AI 물음 · 알아들은 것 · 한 일 · 끝에 한 말)가 최근 것부터 펼쳐진다. 지시 카드를 누르면 전체 글.
 - 머리의 「다음 · …」 줄: 세션이 세워 둔 남은 일 중 다음 차례. 「지나온 길」 끝의 「앞으로 N」 칩을 누르면(또는 `herdr-app do where-was-i.ahead`) 남은 일 목록이 나온다. 꼬리표 「할 일 목록에서」는 AI 가 적은 상태 그대로, 「계획서에서 · 끝남은 짐작」 · 「계획 모드에서 · 끝남은 짐작」은 서브에이전트 · 커밋 · 체크박스로 끝났는지 짐작한 것이다.
 
+## 뒤에서 도는 CLI
+
+Claude 세션이 백그라운드로 띄운 `relay.py` · `agy -p` · `opencode run` · `codex exec`/`codex` 도 서브에이전트처럼 카드로 따라간다. 훅이 Bash 명령 글자로 CLI 를 알아보고, pmap 이 프로세스 표로 살아 있는지 확인해 짝짓는다.
+
+- **오른쪽 패널**: CLI 마다 카드 하나. relay 는 지시서 제목과 단계 칸(`테스트 0` · `테스트 먼저` · `구현` · `테스트` · `리뷰` · `반영`, 진행.md 에 화면 확인 줄이 있으면 `화면 확인` 까지)을, 직접 부른 CLI 는 그 CLI 기록의 지금 하는 일과 마지막 말을 보여 준다. relay 안에서 도는 agy · OpenCode 는 따로 카드를 만들지 않고 그 relay 카드의 지금 단계가 된다.
+- **탭으로 보기**: CLI 카드에도 있다. relay 는 agy-watch, 직접 부른 CLI 는 `watch.py --cli …` 로 그 CLI 진행을 herdr 탭에서 보여 준다. 같은 이름의 탭이 있으면 그 탭으로 간다.
+- **왼쪽 Agents 목록**: 줄은 언제나 CLI 를 띄운 메인 Claude 세션 하나다. 그 세션이 herdr 에서 done · idle 이어도 CLI 가 살아 있으면 「작업 중」 묶음에 들어가고, 둘째 줄은 `<상대> 에 맡김 · <지금>`(예: `relay 에 맡김 · 구현 중`, `relay 에 맡김 · 구현 중 외 1`), 시간은 CLI 시작부터 센다. blocked(승인 · 질문 대기)는 그대로 「기다리는 중」이 이긴다.
+- **relay 연동(선택)**: 공개 저장소라 relay · agy-watch 가 없어도 조용히 빠진다. 기본 경로는 `~/.claude/tools/relay/relay.py` · `~/.claude/tools/agy-watch/agy_watch.py` 이고, 다른 곳에 있으면 환경 변수 `WWI_RELAY` · `WWI_AGY_WATCH` 로 바꾼다. agy-watch 파일이 없으면 relay 카드의 「탭으로 보기」만 숨긴다.
+
 ## 업데이트
 
 - `update` 는 저장소를 `git pull --ff-only` 로 받고, 바뀐 mod 파일만 다시 복사한다. 레이아웃 · 단축키 · Claude 훅은 없을 때만 넣는다(직접 바꾼 것을 덮지 않음).
@@ -77,7 +86,7 @@ Claude Code 대화 기록에서 지시마다 「내 말 · 바로 앞 AI 질문 
 - `ahead.py`: 남은 일(할 일 목록 · 계획서 · 계획 모드 · Codex update_plan)을 뽑고 고르는 순수 함수.
 - `history.py`: 세션을 넘은 지난 기록 — 되풀이 지적(`nags`) · 일지(`journal`) · 지난 세션 찾기(`find`).
 - `herdr-mod/where-was-i/`: herdr 패널(gpui-kit JS).
-- `watch.py`: Claude 서브에이전트 진행 보기. 패널의 서브에이전트 카드 「탭으로 보기」가 herdr 탭에서 띄운다(`--session-dir <세션 폴더> [--agent <id>]`).
+- `watch.py`: Claude 서브에이전트 · 직접 부른 CLI 진행 보기. 패널의 카드 「탭으로 보기」가 herdr 탭에서 띄운다(`--session-dir <세션 폴더> [--agent <id>]`, `--cli agy --conv <id>` · `--cli opencode --session <id> [--db <경로>]` · `--cli codex --rollout <파일>`).
 - `herdr-mod/where-was-i-agents/`: herdr 기본 Agents 복사본 + 기다리는 중 · 작업 중(합친 목록, 사이드바). `pmap.py board` 로 칸마다 「다음」 한 줄을 읽는다.
 - `scripts/herdr_setup.py`: 설치 · 업데이트 · 지우기.
 

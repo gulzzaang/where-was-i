@@ -26,9 +26,11 @@ const AGENT_META = {
   antigravity: { icon: "icons/antigravity.svg", label: "Antigravity" },
   opencode: { icon: "icons/opencode.svg", label: "OpenCode" },
   copilot: { icon: "icons/copilot.svg", label: "Copilot" },
+  relay: { icon: ICON("terminal"), label: "Relay" },
 };
 const agentKey = (kindOrAgent) => {
   const k = String(kindOrAgent || "").toLowerCase();
+  if (k.includes("relay")) return "relay";
   if (k.includes("codex")) return "codex";
   if (k.includes("antigravity") || k === "agy") return "antigravity";
   if (k.includes("opencode")) return "opencode";
@@ -36,7 +38,7 @@ const agentKey = (kindOrAgent) => {
   return "claude";
 };
 const agentIcon = (kindOrAgent) => AGENT_META[agentKey(kindOrAgent)].icon;
-const isExternalKind = (kind) => ["Codex", "Antigravity", "OpenCode", "Copilot"].includes(kind);
+const isExternalKind = (kind) => ["Codex", "Antigravity", "OpenCode", "Copilot", "Relay"].includes(kind);
 // 세션 이름은 herdr 탭 이름(직접 지은 것) → 탭에 보이는 제목 차례
 const tabName = (term) => {
   const a = term && agents().find((x) => x.address === term);
@@ -376,7 +378,7 @@ export default class WhereWasI extends View {
       ]),
       h_flex().items_center().gap(5).children([
         image(agentIcon(h.kind)).size(11),
-        div().text_size(11).text_color(t.muted).child(isExternalKind(h.kind) ? `${h.kind} · ${h.model}` : `${h.model || "Claude"} · ${h.kind}`),
+        div().text_size(11).text_color(t.muted).child(isExternalKind(h.kind) ? (h.model ? `${h.kind} · ${h.model}` : h.kind) : `${h.model || "Claude"} · ${h.kind}`),
       ]),
       h.job ? div().text_size(11).text_color(t.muted).child(`맡은 일 · ${h.job}`) : div(),
       h.report ? div().text_size(11).text_color(t.muted).child(`보고 · ${h.report}`) : div(),
@@ -387,12 +389,21 @@ export default class WhereWasI extends View {
   }
 
   // 카드의 Claude 서브에이전트를 herdr 탭에서 본다(12-01). 같은 이름의 탭이 있으면 그 탭으로 간다.
+  // CLI 카드는 pmap 이 만든 cli.watch(argv · 탭 이름)를 그대로 쓴다(12-01).
   canWatch(k) {
+    if (k.cli) return Boolean(k.cli.watch);
     const h0 = k.helpers[0] || {};
     return Boolean(this.data?.transcript) && h0.kind !== "세션" && !isExternalKind(h0.kind) && k.helpers.some((h) => h.agent_id);
   }
 
   openWatch(k) {
+    const w = k.cli && k.cli.watch;
+    if (w) {
+      const tab = spaces().flatMap((sp) => sp.tabs).find((x) => x.name === w.name);
+      if (tab) { run("tab.select", { id: tab.id }); return; }
+      run("tab.new", { name: w.name, argv: w.argv, focus: true });
+      return;
+    }
     const dir = String(this.data.transcript).replace(/\.jsonl$/, "");
     const one = k.helpers.length === 1 ? k.helpers[0] : null;
     const name = `서브에이전트 · ${one ? one.name : k.title}`.slice(0, 40);
@@ -421,13 +432,14 @@ export default class WhereWasI extends View {
       this.mark(working ? "working" : "done", t, 13),
       k.key ? div().text_size(11).font_semibold().text_color(c.work).child(k.key) : div(),
       div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(k.title),
+      k.cli && k.cli.bg ? this.chip("뒤에서", t) : div(),
       div().text_size(10).text_color(t.dim).child(k.time),
     ]);
     const parts = [top];
     if (working) {
       parts.push(h_flex().items_center().gap(5).pl(20).children([
         h0.kind === "세션" ? svg(ICON("terminal")).size(11).text_color(t.muted) : image(agentIcon(h0.kind)).size(11),
-        div().flex_1().text_size(11).text_color(t.muted).child(h0.kind === "세션" ? "세션이 직접" : isExternalKind(h0.kind) ? `${h0.kind} · ${h0.model}` : `${h0.model || "Claude"} · ${h0.kind || ""}${k.helpers.length > 1 ? ` 외 ${k.helpers.length - 1}` : ""}`),
+        div().flex_1().text_size(11).text_color(t.muted).child(h0.kind === "세션" ? "세션이 직접" : isExternalKind(h0.kind) ? (h0.model ? `${h0.kind} · ${h0.model}` : h0.kind) : `${h0.model || "Claude"} · ${h0.kind || ""}${k.helpers.length > 1 ? ` 외 ${k.helpers.length - 1}` : ""}`),
         this.canWatch(k) ? this.watchLink(k, id, t) : div(),
       ]));
       parts.push(div().h(1).bg(t.border).my(2));

@@ -164,6 +164,30 @@ class CliCardsTests(unittest.TestCase):
         self.assertFalse(st3["ended"])
         self.assertEqual(st3["title"], "run-deleted")
 
+    def test_relay_status_start_line_is_not_a_stage(self):
+        # 첫 줄 `시작 — … · 테스트 먼저 … · 구현 opencode … · 리뷰 …` 은 단계 줄이 아니다
+        run = Path(self.tmp) / "run-start"
+        run.mkdir()
+        (run / "진행.md").write_text(
+            "- 18:17:41 시작 — 저장소 /Users/yuribee/Documents/where-was-i · 브랜치 feat/cli-cards · "
+            "base ac00c46668 · 테스트 먼저 agy gemini-4-neon-high · "
+            "구현 opencode opencode-go/deepseek-v4.1-flash → agy gemini-4-neon-high · "
+            "리뷰 agy claude-opus-5-5-high\n",
+            encoding="utf-8",
+        )
+        st = pmap.relay_status(str(run))
+        by_step = {c[0]: c[1] for c in st["cells"]}
+        self.assertEqual(st["now"], "")
+        self.assertEqual(by_step["구현"], "todo")
+
+        # 테스트 0 이 도는 동안에도 구현 칸은 todo (첫 줄의 「구현」 에 걸리지 않는다)
+        with open(run / "진행.md", "a", encoding="utf-8") as f:
+            f.write("- 18:17:41 테스트 0 시작\n")
+        st2 = pmap.relay_status(str(run))
+        by_step2 = {c[0]: c[1] for c in st2["cells"]}
+        self.assertEqual(st2["now"], "테스트 0")
+        self.assertEqual(by_step2["구현"], "todo")
+
     def test_relay_status_ended_only_on_final_line(self):
         # 지시서 규칙: 진행.md 줄이 `- HH:MM:SS 끝 —` 로 시작할 때만 끝남 (`테스트 먼저 끝 — …` 등은 아님)
         run = Path(self.tmp) / "run-stage-end"
@@ -308,6 +332,47 @@ class CliCardsTests(unittest.TestCase):
         with patch.object(pmap.subprocess, "run", side_effect=fake_run):
             m_ask = pmap.session_map(sess_idle)
         self.assertEqual(m_ask["status"], "asking")
+
+    def test_session_map_shows_cli_without_hook_record(self):
+        # 훅 기록이 없는 스크립트 속 자손 CLI 도 패널 카드로 나온다
+        sid = "sess-no-hook"
+        tr_dir = Path(pmap.CLAUDE) / "projects" / "-tmp-w"
+        tr_dir.mkdir(parents=True)
+        tr = tr_dir / f"{sid}.jsonl"
+        ep0, ts0 = _epoch_and_iso(2026, 12, 1, 16, 52, 10)
+        tr.write_text(json.dumps(
+            {"type": "user", "timestamp": ts0, "message": {"content": "스크립트로 agy 띄워 줘"}},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+
+        ev_dir = Path(pmap.HOOK_EVENTS)
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        (ev_dir / f"{sid}.jsonl").write_text(json.dumps(
+            {"ts": ts0, "ev": "pre_tool", "tool": "Read", "id": "r1", "info": {"act": "코드 읽는 중"}},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+
+        ps_text = "\n".join([
+            "  100     1 Tue Dec  1 16:52:10 2026 claude claude",
+            '  250   100 Tue Dec  1 16:52:16 2026 agy agy -p "스크립트에서 조사" --model gemini-4-neon-high',
+        ])
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd and cmd[0] == "ps" and "-axo" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=ps_text, stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        pmap.reset_proc_cache()
+        sess = {
+            "pid": "100", "session": sid, "name": "작업칸", "named": True,
+            "status": "idle", "cwd": "/tmp/w", "terminal": "t42",
+            "transcript": str(tr), "hooked": True,
+        }
+        with patch.object(pmap.subprocess, "run", side_effect=fake_run):
+            m = pmap.session_map(sess)
+
+        cards = [c for ph in m.get("phases", []) for c in ph.get("cards", [])]
+        untracked = [c for c in cards if c.get("key") == "cli:pid:250"]
+        self.assertEqual(len(untracked), 1, msg=f"cards: {cards}")
+        self.assertEqual(untracked[0]["helpers"][0]["kind"], "Antigravity")
 
     def test_board_rows_bg_label(self):
         sessions = [

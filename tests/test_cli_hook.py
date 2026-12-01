@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
@@ -84,6 +85,16 @@ class CliCommandParseTests(unittest.TestCase):
         for cmd in ignored:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(wwi_hook.cli_of_command(cmd))
+
+    def test_cli_of_command_relay_env_path(self):
+        # WWI_RELAY 로 relay.py 가 아닌 이름 · 경로를 쓸 수 있다
+        cmd = "python3 /opt/tools/runner.py --run /r/a --repo /w"
+        self.assertIsNone(wwi_hook.cli_of_command(cmd))
+        with patch.dict(os.environ, {"WWI_RELAY": "/opt/tools/runner.py"}):
+            got = wwi_hook.cli_of_command(cmd)
+        self.assertIsInstance(got, dict)
+        self.assertEqual(got["kind"], "relay")
+        self.assertEqual(got["run"], "/r/a")
 
 
 class CliHookEventTests(unittest.TestCase):

@@ -194,16 +194,24 @@ def render_cli(title, kind, mp):
     state = mp.get("status") or ""
     mark = f"{BLUE}[일하는 중]{RESET}" if state == "working" else f"{GREEN}[끝]{RESET}"
     out = [clip(f"{BOLD}{label} 진행 — {title or label}{RESET}   {mark}", w + 30), ""]
-    out.append(clip(f"  {DIM}{model}{RESET}", w + 20))
+    first = parse_ts(mp.get("first_ts") or "")
+    last = parse_ts(mp.get("last_ts") or "")
+    if first:
+        took = f"{minutes((last or time.time()) - first)} 걸림" if state != "working" \
+            else f"{minutes(time.time() - first)}째"
+    else:
+        took = ""
+    out.append(clip(f"  {DIM}{model}{' · ' + took if took else ''}{RESET}", w + 20))
     now = (mp.get("now") or [{}])[0].get("now") if mp.get("now") else ""
     if now:
         out.append(clip(f"  {BLUE}지금{RESET} {now}", w + 18))
     out.append(f"{BOLD}한 일{RESET}")
     lines = []
-    for c in cards[-30:]:
+    for c in cards:
         for cell in c.get("cells") or []:
             when = cell[2] if len(cell) > 2 else ""
             lines.append((when, cell[0]))
+    lines = lines[-30:]
     if not lines:
         out.append(f"  {DIM}아직 한 일이 없습니다.{RESET}")
     for when, what in lines:
@@ -218,35 +226,38 @@ def render_cli(title, kind, mp):
 def run_cli(args):
     """--cli agy|opencode|codex 한 번의 화면. 읽을 기록이 없으면 한 줄만 남기고 0 으로 끝난다."""
     title = args.title or ""
-    while True:
-        mp = None
-        if args.cli == "agy":
-            tr = pmap.agy_transcript_of(args.conv or "")
-            if tr:
-                mp = pmap.build_antigravity_map(tr, True, sid=args.conv or "")
-        elif args.cli == "opencode":
-            dbp = args.db or pmap.OPENCODE_DB
-            if args.session and os.path.exists(dbp):
-                mp = pmap.build_opencode_map(dbp, args.session, True)
-        elif args.cli == "codex":
-            if args.rollout and os.path.exists(args.rollout):
-                mp = pmap.build_codex_map(args.rollout, True)
-        if not mp:
-            sys.stdout.write("\033[H\033[2J" + f"{CLI_LABELS.get(args.cli, args.cli)} · {title} — 기록을 찾지 못했습니다\n")
+    try:
+        while True:
+            mp = None
+            if args.cli == "agy":
+                tr = pmap.agy_transcript_of(args.conv or "")
+                if tr:
+                    mp = pmap.build_antigravity_map(tr, True, sid=args.conv or "")
+            elif args.cli == "opencode":
+                dbp = args.db or pmap.OPENCODE_DB
+                if args.session and os.path.exists(dbp):
+                    mp = pmap.build_opencode_map(dbp, args.session, True)
+            elif args.cli == "codex":
+                if args.rollout and os.path.exists(args.rollout):
+                    mp = pmap.build_codex_map(args.rollout, True)
+            if not mp or not (mp.get("phases") or mp.get("turns")):
+                sys.stdout.write("\033[H\033[2J" + f"{CLI_LABELS.get(args.cli, args.cli)} · {title} — 기록을 찾지 못했습니다\n")
+                sys.stdout.flush()
+                return
+            sys.stdout.write("\033[H\033[2J" + render_cli(title, args.cli, mp) + "\n")
             sys.stdout.flush()
-            return
-        sys.stdout.write("\033[H\033[2J" + render_cli(title, args.cli, mp) + "\n")
-        sys.stdout.flush()
-        if args.once:
-            return
-        time.sleep(args.every)
+            if args.once:
+                return
+            time.sleep(args.every)
+    except KeyboardInterrupt:
+        pass
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--session-dir", help="서브에이전트 보기: 세션 폴더")
     p.add_argument("--title")
-    p.add_argument("--every", type=float, default=3.0)
+    p.add_argument("--every", type=float, default=None, help="다시 그리는 간격(초). 서브에이전트 3, --cli 2")
     p.add_argument("--show-done", type=int, default=6)
     p.add_argument("--agent", help="이 서브에이전트 하나만 본다(agent-<id>.jsonl 의 id)")
     p.add_argument("--once", action="store_true", help="한 번만 그리고 끝낸다(테스트용)")
@@ -257,9 +268,12 @@ def main():
     p.add_argument("--rollout", help="Codex rollout 파일(--cli codex)")
     args = p.parse_args()
     if args.cli:
+        args.every = 2.0 if args.every is None else args.every
         return run_cli(args)
     if not args.session_dir:
         p.error("--session-dir 또는 --cli 가 필요합니다")
+    if args.every is None:
+        args.every = 3.0
     sub = os.path.join(os.path.expanduser(args.session_dir), "subagents")
     title = args.title or os.path.basename(args.session_dir.rstrip("/"))[:8]
     agents = {}

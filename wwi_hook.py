@@ -212,7 +212,9 @@ def cli_of_command(cmd):
         exe = os.path.basename(args[0])
         rest = args[1:]
         if PY.match(exe):
-            if not any(os.path.basename(a) == "relay.py" for a in rest):
+            # WWI_RELAY 로 다른 이름 · 경로의 relay 를 쓸 수 있다(기본 relay.py)
+            relay_name = os.path.basename(os.path.expanduser(os.environ.get("WWI_RELAY") or "relay.py"))
+            if not any(os.path.basename(a) == relay_name for a in rest):
                 continue
             return {
                 "kind": "relay",

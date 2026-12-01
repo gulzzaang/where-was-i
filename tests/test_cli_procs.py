@@ -154,6 +154,47 @@ class CliProcsTests(unittest.TestCase):
         self.assertEqual(item["children"][0]["model"], "deepseek-v4.1-flash")
         self.assertEqual(item["children"][0]["pid"], 300)
 
+    def test_match_clis_pairs_each_process_once(self):
+        # 같은 종류가 30초 안에 둘 이상 뜨면 프로세스마다 하나씩 짝짓는다(중복 · pid 카드 금지)
+        ep, hook1 = _epoch_and_iso(2026, 12, 1, 16, 52, 15)
+        _, hook2 = _epoch_and_iso(2026, 12, 1, 16, 52, 20)
+        ps_text = "\n".join([
+            "  100     1 Tue Dec  1 16:52:10 2026 claude claude",
+            '  250   100 Tue Dec  1 16:52:16 2026 agy agy -p "첫째"',
+            '  260   100 Tue Dec  1 16:52:21 2026 agy agy -p "둘째"',
+        ])
+        table = pmap.proc_table(ps_text)
+        hooks = [
+            {"id": "tu-1", "ts": hook1, "kind": "agy", "prompt": "첫째", "model": "", "bg": True, "fg_done": None},
+            {"id": "tu-2", "ts": hook2, "kind": "agy", "prompt": "둘째", "model": "", "bg": True, "fg_done": None},
+        ]
+        res = pmap.match_clis("sid-two-agy", hooks, table, 100, ep + 30)
+        self.assertEqual([r["id"] for r in res], ["tu-1", "tu-2"])
+        self.assertEqual([r["pid"] for r in res], [250, 260])
+        self.assertFalse(any(str(r["id"]).startswith("pid:") for r in res))
+
+    def test_match_clis_untracked_relay_keeps_run(self):
+        # 스크립트 속 relay 도 자기 카드가 되고 --run · --repo 를 읽는다
+        ep, _ = _epoch_and_iso(2026, 12, 1, 16, 52, 20)
+        ps_text = "\n".join([
+            "  100     1 Tue Dec  1 16:52:10 2026 claude claude",
+            "  200   100 Tue Dec  1 16:52:15 2026 python3 python3 /Users/u/.claude/tools/relay/relay.py --run /r/a --repo /w",
+        ])
+        table = pmap.proc_table(ps_text)
+        res = pmap.match_clis("sid-untracked-relay", [], table, 100, ep)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["id"], "pid:200")
+        self.assertEqual(res[0]["kind"], "relay")
+        self.assertEqual(res[0]["run"], "/r/a")
+        self.assertEqual(res[0]["repo"], "/w")
+
+    def test_cli_kind_uses_wwi_relay_env(self):
+        ps_text = "  200   100 Tue Dec  1 16:52:15 2026 python3 python3 /opt/tools/runner.py --run /r/a"
+        table = pmap.proc_table(ps_text)
+        self.assertIsNone(pmap.cli_kind_of_proc(table[200]))
+        with patch.dict(os.environ, {"WWI_RELAY": "/opt/tools/runner.py"}):
+            self.assertEqual(pmap.cli_kind_of_proc(table[200]), "relay")
+
     def test_match_clis_evidence_rules(self):
         # Review Focus 3: 백그라운드 짧은 CLI(프로세스 못 봄)는 카드 없음, 포그라운드 post_tool 은 done, 한 번 본 뒤 사라지면 done
         ep, hook_iso = _epoch_and_iso(2026, 12, 1, 16, 52, 15)

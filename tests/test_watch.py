@@ -155,6 +155,25 @@ class WatchCliTests(unittest.TestCase):
         self.assertIn("Gemini 4 Neon", r.stdout)
         self.assertIn("결제 조사를 마쳤습니다.", r.stdout)
 
+    def test_watch_cli_missing_opencode_session(self):
+        # DB 는 있지만 --session 이 없으면 빈 지도가 아니라 「기록을 찾지 못했습니다」 한 줄
+        dbp = Path(self.tmp.name) / "opencode-empty.db"
+        con = sqlite3.connect(dbp)
+        c = con.cursor()
+        c.execute(
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, agent TEXT, model TEXT, "
+            "time_created INTEGER, time_updated INTEGER, time_busy INTEGER, time_idle INTEGER, idle_outcome TEXT)"
+        )
+        c.execute(
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)"
+        )
+        con.commit()
+        con.close()
+
+        r = self.run_cli("--cli", "opencode", "--session", "missing", "--db", str(dbp), "--once")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("기록을 찾지 못했습니다", r.stdout)
+
     def test_watch_cli_missing_source(self):
         r = self.run_cli("--cli", "agy", "--conv", "missing-conv-0000", "--once")
         self.assertEqual(r.returncode, 0, r.stderr)

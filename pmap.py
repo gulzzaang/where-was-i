@@ -512,7 +512,8 @@ def cli_kind_of_proc(p):
     argv0 = os.path.basename(args.split()[0]).lower() if args.split() else ""
     names = (comm, argv0)
     # macOS 의 ps comm 은 16자에서 잘린다(예: `/opt/homebrew/Ce`) → args 앞부분도 함께 본다
-    if "relay.py" in args and (any(_PY_COMM.match(n) for n in names) or any("python" in n for n in names)):
+    relay_name = os.path.basename(_relay_py_path())
+    if relay_name in args and (any(_PY_COMM.match(n) for n in names) or any("python" in n for n in names)):
         return "relay"
     if any(n in ("agy", "antigravity", "antigravity-cli") for n in names):
         return "agy"
@@ -593,6 +594,9 @@ RELAY_STAGES = ["테스트 0", "테스트 먼저", "구현", "테스트", "리�
 
 def _relay_stage_of(rest):
     r = str(rest or "").strip()
+    # 첫 줄 `시작 — … · 테스트 먼저 … · 구현 opencode … · 리뷰 …` 은 단계 줄이 아니다
+    if r.startswith("시작"):
+        return ""
     if r.startswith("테스트 0"):
         return "테스트 0"
     if r.startswith("테스트 먼저"):
@@ -713,11 +717,60 @@ def _epoch_hm(ep):
 
 
 def _agy_watch_path():
-    return os.environ.get("WWI_AGY_WATCH") or os.path.join(CLAUDE, "tools", "agy-watch", "agy_watch.py")
+    return os.path.expanduser(os.environ.get("WWI_AGY_WATCH") or os.path.join(
+        CLAUDE, "tools", "agy-watch", "agy_watch.py"))
+
+
+def _relay_py_path():
+    return os.path.expanduser(os.environ.get("WWI_RELAY") or os.path.join(
+        CLAUDE, "tools", "relay", "relay.py"))
 
 
 def _watch_py_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.py")
+
+
+def _pick_opencode(table, pid, start):
+    """OpenCode CLI 프로세스에 맞는 DB 세션 — cwd 와 시작 시각으로 찾는다(엉뚱한 세션을 붙이지 않는다)."""
+    cwd = ""
+    if pid:
+        cwd, _ = _lsof_info(str(pid))
+    sessions = opencode_sessions(table=table)
+    cands = [o for o in sessions
+             if not str(o.get("title") or "").startswith("relay ")
+             and (not cwd or o.get("cwd") == cwd)]
+    if start:
+        near = [o for o in cands
+                if o.get("created") and -5 <= float(o["created"]) - float(start) <= 300]
+        if near:
+            cands = near
+        elif not cwd:
+            return None
+    if not cands:
+        return None
+    if start:
+        return min(cands, key=lambda o: abs(float(o.get("created") or start) - float(start)))
+    return cands[0]
+
+
+def _cli_record_of(kind, table, pid, start=None):
+    """직접 CLI 가 열어 둔 기록(agy 대화 · codex rollout · OpenCode 세션)을 찾는다.
+    끝난 뒤에도 카드가 마지막 말 · 탭 보기를 유지하도록 세션 캐시에 남긴다."""
+    if not pid or kind == "relay":
+        return {}
+    try:
+        if kind == "agy":
+            a = next((x for x in antigravity_procs(table) if str(x.get("pid")) == str(pid)), None)
+            return {"conv": a["conv_id"], "transcript": a.get("transcript") or ""} if a else {}
+        if kind == "codex":
+            x = next((x for x in codex_procs(table) if str(x.get("pid")) == str(pid)), None)
+            return {"rollout": x["rollout"]} if x else {}
+        if kind == "opencode":
+            pick = _pick_opencode(table, pid, start)
+            return {"session": pick["id"], "db": pick.get("db") or OPENCODE_DB} if pick else {}
+    except Exception:
+        return {}
+    return {}
 
 
 def _direct_cli_state(c, table=None):
@@ -725,36 +778,47 @@ def _direct_cli_state(c, table=None):
     kind = c.get("kind")
     pid = c.get("pid")
     alive = c.get("state") == "working"
+    rec = c.get("rec") or {}
     got = {"now": "", "model": "", "cells": [], "done_text": "", "watch": None, "label": CLI_LABELS.get(kind, "")}
+    name = f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]
+    title = first_sentence(c.get("prompt") or "", 70) or got["label"]
     try:
         if kind == "agy":
-            conv = next((a for a in antigravity_procs(table) if pid and str(a.get("pid")) == str(pid)), None)
-            if not conv:
+            conv_id = rec.get("conv") or ""
+            tr = rec.get("transcript") or (agy_transcript_of(conv_id) if conv_id else None)
+            if not tr and pid:
+                conv = next((a for a in antigravity_procs(table) if str(a.get("pid")) == str(pid)), None)
+                if conv:
+                    conv_id, tr = conv.get("conv_id") or "", conv.get("transcript")
+            if not tr:
                 return got
-            mp = build_antigravity_map(conv.get("transcript"), alive)
-            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "agy", "--conv", conv["conv_id"]],
-                            "name": f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]}
+            mp = build_antigravity_map(tr, alive, sid=conv_id)
+            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "agy", "--conv", conv_id,
+                                     "--title", title], "name": name}
         elif kind == "codex":
-            cx = next((x for x in codex_procs(table) if pid and str(x.get("pid")) == str(pid)), None)
-            if not cx:
+            roll = rec.get("rollout") or ""
+            if not roll or not os.path.exists(roll):
+                cx = next((x for x in codex_procs(table) if pid and str(x.get("pid")) == str(pid)), None)
+                roll = cx["rollout"] if cx else ""
+            if not roll or not os.path.exists(roll):
                 return got
-            mp = build_codex_map(cx["rollout"], alive)
-            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "codex", "--rollout", cx["rollout"]],
-                            "name": f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]}
+            mp = build_codex_map(roll, alive)
+            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "codex", "--rollout", roll,
+                                     "--title", title], "name": name}
         elif kind == "opencode":
-            cwd = ""
-            if pid:
-                cwd, _ = _lsof_info(str(pid))
-            sessions = opencode_sessions(table=table)
-            pick = next((o for o in sessions if cwd and o.get("cwd") == cwd), None)
-            if not pick and sessions:
-                pick = sessions[0]
-            if not pick:
+            oc_id = rec.get("session") or ""
+            dbp = rec.get("db") or OPENCODE_DB
+            if not oc_id:
+                pick = _pick_opencode(table, pid, c.get("start"))
+                if pick:
+                    oc_id, dbp = pick["id"], pick.get("db") or OPENCODE_DB
+            if not oc_id:
                 return got
-            mp = build_opencode_map(pick.get("db") or OPENCODE_DB, pick["id"], alive)
-            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "opencode", "--session", pick["id"],
-                                     "--db", pick.get("db") or OPENCODE_DB],
-                            "name": f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]}
+            mp = build_opencode_map(dbp, oc_id, alive)
+            if not (mp.get("phases") or mp.get("turns")):
+                return got
+            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "opencode", "--session", oc_id,
+                                     "--db", dbp, "--title", title], "name": name}
         else:
             return got
     except Exception:
@@ -798,7 +862,7 @@ def cli_cards(clis, table=None):
             title = first_sentence(c.get("prompt") or "", 70) or f'{CLI_LABELS.get(kind, kind)} 작업'
             cells = d.get("cells") or [[now_text or ("끝" if state == "done" else "일하는 중"), state]]
             done_text = d.get("done_text") or ""
-            model = d.get("model") or ""
+            model = d.get("model") or c.get("model") or ""
             watch = d.get("watch") if os.path.exists(_watch_py_path()) else None
         out.append({
             "key": "cli:" + str(c.get("id") or ""),
@@ -830,9 +894,10 @@ def match_clis(sid, hook_clis, table, claude_pid, now):
     relay_pids = {p["pid"] for p in cli_procs if cli_kind_of_proc(p) == "relay"}
 
     def under_any_relay(p):
-        cur, seen = p.get("pid"), set()
-        while cur in table and cur not in seen:
-            seen.add(cur)
+        # 자기 자신은 빼고 조상을 본다 — relay 프로세스 자신은 카드가 될 수 있다
+        cur, seen_ = table.get(p.get("pid"), {}).get("ppid"), set()
+        while cur in table and cur not in seen_:
+            seen_.add(cur)
             if cur in relay_pids:
                 return True
             cur = table[cur].get("ppid")
@@ -856,22 +921,30 @@ def match_clis(sid, hook_clis, table, claude_pid, now):
         if kind == "relay":
             run = c.get("run") or ""
             for p in cli_procs:
+                if p["pid"] in matched:
+                    continue
                 if cli_kind_of_proc(p) == "relay" and run and _relay_run_of_args(p.get("args")) == run:
                     pair = p
                     break
         else:
             hook_ms = _iso_ms(c.get("ts"))
             cands = [p for p in cli_procs
-                     if cli_kind_of_proc(p) == kind and not under_any_relay(p)
+                     if p["pid"] not in matched
+                     and cli_kind_of_proc(p) == kind and not under_any_relay(p)
                      and -2000 <= (p.get("start", 0) * 1000 - hook_ms) <= 30000]
             if cands:
                 pair = min(cands, key=lambda p: p.get("start", 0))
 
+        cached = seen.get(cid) or {}
+        rec = cached.get("rec") or {}
         children = []
         if pair:
             pid = pair["pid"]
             matched.add(pid)
-            seen[cid] = {"pid": pid, "kind": kind, "start": pair.get("start"), "args": pair.get("args") or ""}
+            if not rec:
+                rec = _cli_record_of(kind, table, pid, pair.get("start"))
+            seen[cid] = {"pid": pid, "kind": kind, "start": pair.get("start"), "args": pair.get("args") or "",
+                         "rec": rec}
             ended_at.pop(cid, None)
             if kind == "relay":
                 for q in descendants(table, pid):
@@ -906,7 +979,7 @@ def match_clis(sid, hook_clis, table, claude_pid, now):
             "run": c.get("run") or "", "repo": c.get("repo") or "",
             "brief": c.get("brief") or "지시서.md",
             "prompt": c.get("prompt") or "", "model": c.get("model") or "",
-            "bg": bool(c.get("bg")), "children": children,
+            "bg": bool(c.get("bg")), "children": children, "rec": rec,
         })
 
     # 훅 기록에 없는 자손 CLI(스크립트 속)도 카드로 — relay 자손은 relay 카드의 「지금 담당」이다
@@ -915,17 +988,21 @@ def match_clis(sid, hook_clis, table, claude_pid, now):
         if pid in matched or under_any_relay(p):
             continue
         kind = cli_kind_of_proc(p)
+        args = str(p.get("args") or "")
+        rm = re.search(r"(?:^|\s)--repo\s+(\S+)", args) if kind == "relay" else None
         out.append({
             "id": "pid:%d" % pid, "kind": kind, "state": "working",
             "start": p.get("start", 0), "end": None, "pid": pid,
-            "run": "", "repo": "", "brief": "",
+            "run": _relay_run_of_args(args) if kind == "relay" else "",
+            "repo": rm.group(1) if rm else "", "brief": "",
             "prompt": _cli_prompt(kind, p.get("args")), "model": _cli_model(p.get("args")),
             "bg": False, "children": [],
         })
 
     seen = {k: v for k, v in list(seen.items())[-20:]}
     ended_at = {k: v for k, v in ended_at.items() if k in seen}
-    save_state(cpath, {"seen": seen, "ended": ended_at})
+    if seen or ended_at:  # CLI 가 없을 때는 빈 캐시 파일을 쓰지 않는다
+        save_state(cpath, {"seen": seen, "ended": ended_at})
     out.sort(key=lambda x: (x.get("start") or 0, x.get("pid") or 0))
     return out
 
@@ -2065,6 +2142,7 @@ def build_codex_map(path, alive):
     return {
         "turns": cturns,
         "session": "codex:" + (sid or os.path.basename(path)), "transcript": path, "agent": "codex",
+        "first_ts": first_ts, "last_ts": last_ts,
         "started": md(first_ts), "days": (datetime.now(KST).date() - started.date()).days + 1 if started else 0,
         "helpers": 0, "status": "working" if working else "idle", "asked": None,
         "last_words": first_sentence(words, 200), "last_words_at": hm(words_ts),
@@ -2196,6 +2274,7 @@ def _turns_to_map(agent_key, agent_label, session_key, transcript, model_label, 
     return {
         "turns": cturns,
         "session": session_key, "transcript": transcript, "agent": agent_key, "source": source,
+        "first_ts": first_ts, "last_ts": last_ts,
         "started": md(first_ts), "days": (datetime.now(KST).date() - started.date()).days + 1 if started else 0,
         "helpers": helpers_count, "status": status, "asked": asked if alive else None,
         "last_words": first_sentence(words, 200), "last_words_at": hm(words_ts),
@@ -2458,7 +2537,7 @@ def opencode_sessions(db_path=None, table=None, claude_pids=None):
         con = _open_ro_sqlite(dbp)
         cur = con.cursor()
         rows = cur.execute(
-            "SELECT id, directory, title, time_updated, time_busy, time_idle "
+            "SELECT id, directory, title, time_created, time_updated, time_busy, time_idle "
             "FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 12"
         ).fetchall()
         con.close()
@@ -2466,10 +2545,11 @@ def opencode_sessions(db_path=None, table=None, claude_pids=None):
         return out
 
     used_terms = set()
-    for sid, directory, title, t_upd, t_busy, t_idle in rows:
+    for sid, directory, title, t_cr, t_upd, t_busy, t_idle in rows:
         # relay 가 띄운 OpenCode 세션(제목 `relay …`)은 늘 독립 세션 행에서 뺀다
         if str(title or "").startswith("relay "):
             continue
+        cr_sec = (t_cr or 0) / 1000.0 if (t_cr or 0) > 1e12 else float(t_cr or 0)
         upd_sec = (t_upd or 0) / 1000.0 if (t_upd or 0) > 1e12 else float(t_upd or 0)
         busy = (t_busy or 0) > (t_idle or 0)
         term = None
@@ -2484,7 +2564,7 @@ def opencode_sessions(db_path=None, table=None, claude_pids=None):
             continue
         out.append({
             "id": sid, "title": title or "", "cwd": directory or "", "terminal": term,
-            "status": "busy" if busy else "idle", "updated": upd_sec, "db": dbp,
+            "status": "busy" if busy else "idle", "updated": upd_sec, "created": cr_sec, "db": dbp,
         })
     return out
 
@@ -2920,44 +3000,44 @@ def _session_map(s, argv=None):
     # 세션이 뒤에서 돌리는 CLI — 카드와 왼쪽 목록 둘째 줄. helper_running 에는 세지 않는다(「세션이 직접」 카드를 막지 않게).
     clis = (hook_state or {}).get("clis") or []
     table = None
-    if clis and s.get("pid"):
-        try:
-            claude_pid = int(s.get("pid"))
-        except (TypeError, ValueError):
-            claude_pid = None
-        if claude_pid:
-            table = proc_table()
-            live = match_clis(s["session"], clis, table, claude_pid, time.time())
-            if live:
-                cards = cli_cards(live, table)
-                phases = m.setdefault("phases", [])
-                if not phases:
-                    phases.append({"name": "지금", "start_ts": _epoch_iso(live[0].get("start")), "date": "",
-                                   "goal": "", "src": "", "total": 0, "done": 0, "state": "working", "cards": []})
-                ph = phases[-1]
-                bg_items = []
-                for card, c in zip(cards, live):
-                    ph["cards"].append(card)
-                    ph["total"] = ph.get("total", 0) + 1
-                    if card.get("state") == "done":
-                        ph["done"] = ph.get("done", 0) + 1
-                    if c.get("state") == "working":
-                        nt = card.get("now_text") or ""
-                        mins = int(max(0, time.time() - float(c.get("start") or 0)) // 60)
-                        m.setdefault("now", []).append({
-                            "name": CLI_LABELS.get(c.get("kind"), c.get("kind") or ""),
-                            "now": nt or "일하는 중", "mins": mins,
-                        })
-                        bg_items.append({"label": cli_label(c, nt),
-                                         "since": int(float(c.get("start") or 0) * 1000)})
-                ph["cards"].sort(key=lambda x: x.get("start_ts") or "")
-                if any(c.get("state") == "working" for c in ph["cards"]):
-                    ph["state"] = "working"
-                if bg_items:
-                    bg_items.sort(key=lambda x: x.get("since") or 0)
-                    m["bg_cli"] = bg_items
-                    if m.get("status") != "asking":
-                        m["status"] = "working"
+    try:
+        claude_pid = int(s.get("pid"))
+    except (TypeError, ValueError):
+        claude_pid = None
+    # 훅 기록이 없어도 스크립트 속 자손 CLI(pid:<pid>)를 찾아야 한다 — PID 를 알 때는 ps 표를 본다
+    if claude_pid or clis:
+        table = proc_table() if claude_pid else {}
+        live = match_clis(s.get("session") or "", clis, table, claude_pid, time.time())
+        if live:
+            cards = cli_cards(live, table)
+            phases = m.setdefault("phases", [])
+            if not phases:
+                phases.append({"name": "지금", "start_ts": _epoch_iso(live[0].get("start")), "date": "",
+                               "goal": "", "src": "", "total": 0, "done": 0, "state": "working", "cards": []})
+            ph = phases[-1]
+            bg_items = []
+            for card, c in zip(cards, live):
+                ph["cards"].append(card)
+                ph["total"] = ph.get("total", 0) + 1
+                if card.get("state") == "done":
+                    ph["done"] = ph.get("done", 0) + 1
+                if c.get("state") == "working":
+                    nt = card.get("now_text") or ""
+                    mins = int(max(0, time.time() - float(c.get("start") or 0)) // 60)
+                    m.setdefault("now", []).append({
+                        "name": CLI_LABELS.get(c.get("kind"), c.get("kind") or ""),
+                        "now": nt or "일하는 중", "mins": mins,
+                    })
+                    bg_items.append({"label": cli_label(c, nt),
+                                     "since": int(float(c.get("start") or 0) * 1000)})
+            ph["cards"].sort(key=lambda x: x.get("start_ts") or "")
+            if any(c.get("state") == "working" for c in ph["cards"]):
+                ph["state"] = "working"
+            if bg_items:
+                bg_items.sort(key=lambda x: x.get("since") or 0)
+                m["bg_cli"] = bg_items
+                if m.get("status") != "asking":
+                    m["status"] = "working"
 
     m.update(name=s.get("name") or "", named=s.get("named"), terminal=s.get("terminal"), cwd=s.get("cwd"))
     return m

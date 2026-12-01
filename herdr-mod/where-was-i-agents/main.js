@@ -145,9 +145,16 @@ export default class Agents extends View {
   }
 
   jumpWaiting() {
-    const at = (a) => this.changed[a.address]?.at || this.info?.[a.address]?.since || Date.now();
-    const w = agents().filter((a) => WWI_GROUP[a.status] === "wait")
-      .sort((x, y) => (x.status !== y.status ? (x.status === "blocked" ? -1 : 1) : at(x) - at(y)));
+    const at = (a) => {
+      const i = this.info?.[a.address];
+      if (i?.bg && a.status !== "blocked") return i.bg.since;
+      return this.changed[a.address]?.at ?? i?.since ?? Date.now();
+    };
+    const w = agents().filter((a) => WWI_GROUP[this.effStatus(a)] === "wait")
+      .sort((x, y) => {
+        const sx = this.effStatus(x), sy = this.effStatus(y);
+        return sx !== sy ? (sx === "blocked" ? -1 : 1) : at(x) - at(y);
+      });
     if (w.length) run("pane.focus", { pane: w[0].pane });
   }
 
@@ -155,7 +162,7 @@ export default class Agents extends View {
   wwiSub(a) {
     const i = this.info?.[a.address];
     if (!i) return null;
-    if (i.bg) return { k: "", v: i.bg.label };
+    if (i.bg && a.status !== "blocked") return { k: "", v: i.bg.label };
     if (i.next) return { k: "다음", v: i.next + (i.left > 1 ? `  (남은 ${i.left})` : "") };
     if (a.status === "working" && i.now) return { k: "지금", v: i.now };
     if (i.doing) return { k: "하던 일", v: i.doing };
@@ -173,7 +180,7 @@ export default class Agents extends View {
   wwiRows(t, list, name, now) {
     const at = (a) => {
       const i = this.info?.[a.address];
-      if (i?.bg) return i.bg.since;
+      if (i?.bg && a.status !== "blocked") return i.bg.since;
       return this.changed[a.address]?.at ?? i?.since ?? now;
     };
     const sorted = list.filter((a) => WWI_GROUP[this.effStatus(a)]).sort((x, y) => {

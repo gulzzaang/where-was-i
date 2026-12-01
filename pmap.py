@@ -2401,6 +2401,13 @@ def _session_map(s, argv=None):
     return m
 
 
+def status_since(hst):
+    """지금 상태가 시작된 시각(ms, 모르면 0). status_ts 는 작업 중 도구를 쓸 때마다 새로 찍히므로
+    작업 중(busy)이면 그 턴을 시작한 지시 시각(last_prompt_ts)을 쓴다."""
+    ts = hst.get("last_prompt_ts") if hst.get("status") == "busy" else None
+    return _iso_ms(ts or hst.get("status_ts"))
+
+
 def board_rows(sessions):
     """보드 한 줄씩: herdr 칸(터미널)마다 이름 · 에이전트 · 다음 · 지금 · 하던 일 · 마지막 말 · 상태 시각."""
     out = {}
@@ -2421,7 +2428,7 @@ def board_rows(sessions):
             last = max(cards, key=lambda c: c.get("start_ts") or 0) if cards else None
             row["doing"] = first_sentence(last.get("title") or "", 60) if last else ""
             row["said"] = first_sentence(m.get("last_words") or "", 60)
-            row["since"] = _iso_ms((read_hook_state(s.get("session")) or {}).get("status_ts"))
+            row["since"] = status_since(read_hook_state(s.get("session")) or {})
         except Exception as e:  # 한 세션이 깨져도 보드는 나머지 칸을 그린다
             row["err"] = str(e)[:80]
         out[t] = row

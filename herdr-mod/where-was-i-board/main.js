@@ -46,6 +46,7 @@ export default class Board extends View {
     // 칸마다 마지막 상태와 바뀐 시각 — herdr 기본 Agents 목록과 같은 방식(재시작해도 남게)
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object") this.changed = {};
+    if (this.wide && props()?.changed) this.changed = { ...this.changed, ...props().changed };
     if (checking()) return;
     if (!this.wide) {
       // herdr 명령: where-was-i-board.wide — 넓게 띄우기, where-was-i-board.next — 가장 오래 기다린 칸으로
@@ -65,7 +66,7 @@ export default class Board extends View {
 
   openWide() {
     if (this.wideId) { closeOverlay(this.wideId); this.wideId = null; return; }
-    this.wideId = openOverlay({ mod: "where-was-i-board", kind: "dialog", width: 760, height: 560, props: { wide: true } });
+    this.wideId = openOverlay({ mod: "where-was-i-board", kind: "dialog", width: 760, height: 560, props: { wide: true, changed: this.changed } });  // 넓은 보드도 같은 시각을 쓰게 넘긴다
   }
 
   jumpWaiting() {
@@ -157,7 +158,7 @@ export default class Board extends View {
     const s = this.sub(a);
     const wait = GROUP[a.status] === "wait";
     const mins = now - this.since(a);
-    const timeWord = a.status === "working" ? `${ago(mins)}째` : a.status === "idle" ? `${ago(mins)} 전` : this.wide ? `${ago(mins)} 기다림` : ago(mins);
+    const timeWord = a.status === "working" ? (mins < 60000 ? "방금 시작" : `${ago(mins)}째`) : a.status === "idle" ? `${ago(mins)} 전` : this.wide ? `${ago(mins)} 기다림` : ago(mins);
     const urgent = wait && mins > 10 * 60000;
     return v_flex()
       .id(`b-${a.address}`)

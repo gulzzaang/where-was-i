@@ -106,6 +106,16 @@ class BoardTests(unittest.TestCase):
 
         self.assertEqual(rows["t1"]["since"], 1796105886890)
 
+    def test_board_since_busy_uses_prompt_ts(self):
+        # 작업 중에는 status_ts 가 도구마다 새로 찍힌다 — 턴을 시작한 지시 시각을 쓴다
+        sessions = [{"terminal": "t1", "session": "s1", "agent": "claude"}]
+        hst = {"status": "busy", "status_ts": "2026-12-01T06:18:06.890Z", "last_prompt_ts": "2026-12-01T06:00:00.000Z"}
+        with patch.object(pmap, "session_map", return_value={}), \
+                patch.object(pmap, "read_hook_state", return_value=hst):
+            rows = pmap.board_rows(sessions)
+
+        self.assertEqual(rows["t1"]["since"], 1796104800000)
+
     def test_board_cli_reads_sessions_once(self):
         sessions = [{"terminal": "t1", "session": "s1", "name": "칸1", "agent": "claude"}]
         sample_map = {"ahead": {"items": [{"title": "할 일", "state": "todo"}]}}

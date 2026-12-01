@@ -14,8 +14,11 @@ import sys
 import time
 from datetime import datetime
 
+import pmap
+
 BOLD, DIM, BLUE, GREEN, RED, RESET = "\033[1m", "\033[2m", "\033[34m", "\033[32m", "\033[31m", "\033[0m"
 STALL_SECONDS = 30 * 60
+CLI_LABELS = {"agy": "agy", "opencode": "OpenCode", "codex": "Codex"}
 LABELS = {
     "Read": "읽기", "Edit": "고침", "Write": "새로 씀", "Bash": "명령", "Grep": "찾기", "Glob": "찾기",
     "Agent": "서브에이전트", "Skill": "스킬", "WebFetch": "웹", "WebSearch": "웹 찾기", "ToolSearch": "도구 찾기",
@@ -179,15 +182,84 @@ def render(title, agents, show_done, one=False):
     return "\n".join(out)
 
 
+def render_cli(title, kind, mp):
+    """직접 부른 CLI(agy · OpenCode · Codex)의 진행을 서브에이전트 보기와 같은 틀로 보여 준다."""
+    size = os.get_terminal_size() if sys.stdout.isatty() else os.terminal_size((100, 40))
+    w = max(40, size.columns) - 2
+    label = CLI_LABELS.get(kind, kind)
+    phases = mp.get("phases") or []
+    phase = phases[-1] if phases else {}
+    cards = phase.get("cards") or []
+    model = phase.get("name") or label
+    state = mp.get("status") or ""
+    mark = f"{BLUE}[일하는 중]{RESET}" if state == "working" else f"{GREEN}[끝]{RESET}"
+    out = [clip(f"{BOLD}{label} 진행 — {title or label}{RESET}   {mark}", w + 30), ""]
+    out.append(clip(f"  {DIM}{model}{RESET}", w + 20))
+    now = (mp.get("now") or [{}])[0].get("now") if mp.get("now") else ""
+    if now:
+        out.append(clip(f"  {BLUE}지금{RESET} {now}", w + 18))
+    out.append(f"{BOLD}한 일{RESET}")
+    lines = []
+    for c in cards[-30:]:
+        for cell in c.get("cells") or []:
+            when = cell[2] if len(cell) > 2 else ""
+            lines.append((when, cell[0]))
+    if not lines:
+        out.append(f"  {DIM}아직 한 일이 없습니다.{RESET}")
+    for when, what in lines:
+        out.append(clip(f"    {when or '':>5}  {what}", w))
+    last = mp.get("last_words") or (cards[-1].get("done_text") if cards else "")
+    if last:
+        out.append("")
+        out.append(clip(f"{BOLD}마지막 말{RESET} {last}", w))
+    return "\n".join(out)
+
+
+def run_cli(args):
+    """--cli agy|opencode|codex 한 번의 화면. 읽을 기록이 없으면 한 줄만 남기고 0 으로 끝난다."""
+    title = args.title or ""
+    while True:
+        mp = None
+        if args.cli == "agy":
+            tr = pmap.agy_transcript_of(args.conv or "")
+            if tr:
+                mp = pmap.build_antigravity_map(tr, True, sid=args.conv or "")
+        elif args.cli == "opencode":
+            dbp = args.db or pmap.OPENCODE_DB
+            if args.session and os.path.exists(dbp):
+                mp = pmap.build_opencode_map(dbp, args.session, True)
+        elif args.cli == "codex":
+            if args.rollout and os.path.exists(args.rollout):
+                mp = pmap.build_codex_map(args.rollout, True)
+        if not mp:
+            sys.stdout.write("\033[H\033[2J" + f"{CLI_LABELS.get(args.cli, args.cli)} · {title} — 기록을 찾지 못했습니다\n")
+            sys.stdout.flush()
+            return
+        sys.stdout.write("\033[H\033[2J" + render_cli(title, args.cli, mp) + "\n")
+        sys.stdout.flush()
+        if args.once:
+            return
+        time.sleep(args.every)
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--session-dir", required=True)
+    p.add_argument("--session-dir", help="서브에이전트 보기: 세션 폴더")
     p.add_argument("--title")
     p.add_argument("--every", type=float, default=3.0)
     p.add_argument("--show-done", type=int, default=6)
     p.add_argument("--agent", help="이 서브에이전트 하나만 본다(agent-<id>.jsonl 의 id)")
     p.add_argument("--once", action="store_true", help="한 번만 그리고 끝낸다(테스트용)")
+    p.add_argument("--cli", choices=["agy", "opencode", "codex"], help="직접 부른 CLI 진행 보기")
+    p.add_argument("--conv", help="agy 대화 id(--cli agy)")
+    p.add_argument("--session", help="OpenCode 세션 id(--cli opencode)")
+    p.add_argument("--db", help="OpenCode DB 경로(--cli opencode)")
+    p.add_argument("--rollout", help="Codex rollout 파일(--cli codex)")
     args = p.parse_args()
+    if args.cli:
+        return run_cli(args)
+    if not args.session_dir:
+        p.error("--session-dir 또는 --cli 가 필요합니다")
     sub = os.path.join(os.path.expanduser(args.session_dir), "subagents")
     title = args.title or os.path.basename(args.session_dir.rstrip("/"))[:8]
     agents = {}

@@ -373,7 +373,7 @@ def install():
     print("· 패널 검사:", "통과" if chk.returncode == 0 else "실패 — " + (chk.stdout + chk.stderr).strip()[-300:])
     achk = app("check", AGENTS_DST)
     print("· 목록 검사:", "통과" if achk.returncode == 0 else "실패 — " + (achk.stdout + achk.stderr).strip()[-300:])
-    if agents_base_changed():
+    if agents_base_changed(AGENTS_BASE, HERDR_AGENTS_JS):
         print(BASE_CHANGED_MSG)
     hchk = subprocess.run([sys.executable, HOOK_SCRIPT, "--self-check"], capture_output=True, text=True, timeout=10)
     print("· 훅 검사:", "통과" if hchk.returncode == 0 and hchk.stdout.strip() == "ok" else "실패 — " + (hchk.stdout + hchk.stderr).strip()[-200:])
@@ -473,7 +473,8 @@ def _run_update(repo, say):
         elif res == "no-host":
             say("Agents 목록 자리를 못 찾아 건너뜀")
     _add_missing_keys()
-    if agents_base_changed():
+    base_path = os.path.join(repo, "herdr-mod", "where-was-i-agents", "BASE.sha256")
+    if agents_base_changed(base_path, HERDR_AGENTS_JS):
         say(BASE_CHANGED_MSG)
     if not _has_our_hooks() and (os.path.isdir(CLAUDE_DIR) or shutil.which("claude")):
         install_hooks()

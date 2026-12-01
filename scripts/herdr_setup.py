@@ -11,7 +11,6 @@
 단축키
   ⌘⇧I  오른쪽 패널 숨김 · 보임 (숨기면 기록을 읽지 않는다)
   ⌘⌥I  아예 켜기 · 끄기 (기본 화면 main ↔ 진행 지도 화면 main-progress)
-  ⌘⌥A  세션 보드 넓게 보기 (진행 지도 화면)
   ⌘⌥W  가장 오래 기다린 칸으로 (진행 지도 화면)
   ⌘⌥B  세션 보드 숨김 · 보임 (진행 지도 화면)
 """
@@ -38,9 +37,22 @@ UPDATE_WARN = os.path.join(CACHE, "update.warn")
 OURS = [("global", "cmd-shift-i", "layout.toggle:where-was-i"),
         ("layout:main", "cmd-alt-i", "layout.switch:main-progress"),
         ("layout:main-progress", "cmd-alt-i", "layout.switch:main"),
-        ("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide"),
         ("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),
         ("layout:main-progress", "cmd-alt-b", "layout.toggle:board")]
+# 예전 판이 넣었다가 뺀 단축키 — 값이 그대로면 install · update · uninstall 이 걷는다
+OLD_KEYS = [("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide")]  # 넓은 보드(12-01 뺌)
+
+
+def _drop_old_keys(k):
+    """OLD_KEYS 중 값이 우리 것 그대로인 키를 지운다. 지웠으면 True."""
+    dropped = False
+    for sec, key, act in OLD_KEYS:
+        if k.get(sec, {}).get(key) == act:
+            del k[sec][key]
+            dropped = True
+    return dropped
+
+
 # (이벤트 이름, matcher 또는 None, async 여부, timeout 초)
 HOOK_SPECS = [
     ("SessionStart", None, False, 3),
@@ -324,8 +336,9 @@ def install():
             print(f"단축키 {key}({sec}) 는 이미 「{cur}」라 건너뜀")
             continue
         k[sec][key] = act
+    _drop_old_keys(k)
     atomic_json_dump(KEYS, k, indent=2)
-    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥A 보드 넓게, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⌥B 보드 숨김 · 보임")
+    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⌥B 보드 숨김 · 보임")
     if os.path.isdir(CLAUDE_DIR) or shutil.which("claude"):
         if install_hooks():
             print("Claude 훅(토큰 0):", CLAUDE_SETTINGS, "(백업: .bak-where-was-i, 새로 여는 세션부터 적용)")
@@ -391,6 +404,7 @@ def _add_missing_keys():
             continue
         k.setdefault(sec, {})[key] = act
         changed = True
+    changed = _drop_old_keys(k) or changed
     if changed:
         atomic_json_dump(KEYS, k, indent=2)
     return changed
@@ -518,7 +532,7 @@ def uninstall():
     if os.path.exists(KEYS):
         shutil.copy(KEYS, KEYS + ".bak-where-was-i-uninstall")
         k = json.load(open(KEYS))
-        for sec, key, act in OURS:
+        for sec, key, act in OURS + OLD_KEYS:
             if k.get(sec, {}).get(key) == act:
                 del k[sec][key]
                 if not k[sec] and sec != "global":

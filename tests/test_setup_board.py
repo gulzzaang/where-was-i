@@ -28,10 +28,27 @@ EXPECTED_BOARD_BLOCK = {
 }
 
 EXPECTED_BOARD_KEYS = [
-    ("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide"),
     ("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),
     ("layout:main-progress", "cmd-alt-b", "layout.toggle:board"),
 ]
+
+
+class OldKeyTests(unittest.TestCase):
+    def test_add_missing_keys_drops_old_wide_key(self):
+        # 넓은 보드를 뺀 뒤 update 하면 예전에 넣은 ⌘⌥A 를 걷는다(다른 뜻으로 바꾼 키는 그대로)
+        tmp = tempfile.mkdtemp(prefix="wwi-oldkey-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        keys = os.path.join(tmp, "keys.json")
+        with open(keys, "w", encoding="utf-8") as f:
+            json.dump({"layout:main-progress": {"cmd-alt-a": "where-was-i-board.wide"},
+                       "layout:main": {"cmd-alt-a": "something.else"}}, f)
+        with patch.object(herdr_setup, "KEYS", keys):
+            self.assertTrue(herdr_setup._add_missing_keys())
+        with open(keys, encoding="utf-8") as f:
+            k = json.load(f)
+        self.assertNotIn("cmd-alt-a", k["layout:main-progress"])
+        self.assertEqual(k["layout:main"]["cmd-alt-a"], "something.else")
+        self.assertEqual(k["layout:main-progress"]["cmd-alt-w"], "where-was-i-board.next")
 
 
 class SetupBoardTests(unittest.TestCase):
@@ -210,7 +227,7 @@ class SetupBoardTests(unittest.TestCase):
 
         out = buf.getvalue()
         self.assertIn("보드 자리를 못 찾아 건너뜀", out)
-        self.assertIn("⌘⌥A", out)
+        self.assertNotIn("⌘⌥A", out)
         self.assertIn("⌘⌥W", out)
         self.assertIn("⌘⌥B", out)
         # 오른쪽 패널은 정상적으로 들어간다

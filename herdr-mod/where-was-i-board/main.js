@@ -1,11 +1,11 @@
 // where was i — 세션 보드.
 // 모든 에이전트 칸을 「기다리는 중 · 작업 중」으로 묶고, 오래 기다린 칸을 위에 둔다.
 // 상태는 herdr 의 agents()(실시간), 「다음 · 하는 일」 한 줄은 pmap.py board(보일 때만 10초마다).
-// 좁게(props 없음): 사이드바 블록. 넓게(props.wide): 가운데 창, 두 칸을 나란히.
+// 진행 지도 화면의 왼쪽 사이드바 블록. 머리의 칩으로 공간 · 에이전트를 골라 걸러 본다(고른 값은 기억).
 // 보기 · 이동만 한다. 메시지 보내기 · 승인 같은 조작은 넣지 않는다.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, spaces, run, theme, props, exec, home, checking, nextCommand, openOverlay, closeOverlay } from "herdr";
+import { agents, run, theme, exec, home, checking, nextCommand } from "herdr";
 
 const SCRIPT_PATH = "__WWI_PMAP__";
 const SCRIPT = () => (SCRIPT_PATH.startsWith("__") ? `${home()}/Documents/where-was-i/pmap.py` : SCRIPT_PATH);
@@ -17,7 +17,9 @@ const GROUPS = [
   { id: "wait", label: "기다리는 중" },
   { id: "work", label: "작업 중" },
 ];  // 쉬는 중은 보드에 두지 않는다 — 기존 herdr Agents 목록에 다 나온다
-const STATUS_WORD = { blocked: "승인 · 답 대기", done: "끝남", working: "작업 중", idle: "쉬는 중" };
+const ALL = "";  // 필터 「전체」
+const spaceOf = (a) => a.space_name || "";
+const agentOf = (a) => a.program?.name || "";
 
 function ago(ms) {
   const m = Math.floor(ms / 60000);
@@ -37,8 +39,10 @@ function icon(p, size, color) {
 
 export default class Board extends View {
   init(_props, cx) {
-    this.wide = !!props()?.wide;
     this.folded = new Set();
+    // 고른 필터 — 공간 이름 · 에이전트 이름, 빈 값은 전체
+    try { this.filter = JSON.parse(localStorage.getItem("filter") ?? "{}"); } catch { this.filter = {}; }
+    if (!this.filter || typeof this.filter !== "object") this.filter = {};
     this.info = {};
     this.loaded = false;  // 첫 load 가 끝났는지 — 그 전에는 since 를 채우지 않는다
     this.busy = false;
@@ -46,31 +50,22 @@ export default class Board extends View {
     // 칸마다 마지막 상태와 바뀐 시각 — herdr 기본 Agents 목록과 같은 방식(재시작해도 남게)
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object") this.changed = {};
-    if (this.wide && props()?.changed) this.changed = { ...this.changed, ...props().changed };
     if (checking()) return;
-    if (!this.wide) {
-      // herdr 명령: where-was-i-board.wide — 넓게 띄우기, where-was-i-board.next — 가장 오래 기다린 칸으로
-      cx.spawn(async (cx) => {
-        for (;;) {
-          const c = await nextCommand();
-          if (c === "wide") this.openWide();
-          if (c === "next") this.jumpWaiting();
-          cx.notify();
-        }
-      });
-    }
+    // herdr 명령: where-was-i-board.next — (고른 필터 안에서) 가장 오래 기다린 칸으로
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "next") this.jumpWaiting();
+        cx.notify();
+      }
+    });
     this.load(cx);
     cx.timer.every(10000, (cx) => this.load(cx));
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
-  openWide() {
-    if (this.wideId) { closeOverlay(this.wideId); this.wideId = null; return; }
-    this.wideId = openOverlay({ mod: "where-was-i-board", kind: "dialog", width: 760, height: 560, props: { wide: true, changed: this.changed } });  // 넓은 보드도 같은 시각을 쓰게 넘긴다
-  }
-
   jumpWaiting() {
-    const w = this.sorted().filter((a) => GROUP[a.status] === "wait");
+    const w = this.sorted().filter((a) => GROUP[a.status] === "wait" && this.pass(a));
     if (w.length) run("pane.focus", { pane: w[0].pane });
   }
 
@@ -125,6 +120,40 @@ export default class Board extends View {
     });
   }
 
+  // 고른 공간 · 에이전트에 맞는 칸인가. 고른 값이 지금 목록에 없으면(공간을 닫음 등) 전체로 본다.
+  pass(a, opts = this.options()) {
+    const sp = opts.spaces.includes(this.filter.space) ? this.filter.space : ALL;
+    const ag = opts.agents.includes(this.filter.agent) ? this.filter.agent : ALL;
+    return (!sp || spaceOf(a) === sp) && (!ag || agentOf(a) === ag);
+  }
+
+  // 칩에 둘 값 — 쉬는 칸까지 포함해 정한다(일이 끝나도 칩이 사라졌다 생겼다 하지 않게)
+  options() {
+    const list = agents();
+    const uniq = (f) => [...new Set(list.map(f).filter(Boolean))];
+    return { spaces: uniq(spaceOf), agents: uniq(agentOf) };
+  }
+
+  setFilter(key, value, cx) {
+    this.filter = { ...this.filter, [key]: value };
+    try { localStorage.setItem("filter", JSON.stringify(this.filter)); } catch { /* 기억 못 해도 지금은 걸러진다 */ }
+    cx.notify();
+  }
+
+  // 칩 한 줄 — 고를 값이 둘 이상일 때만 보인다
+  chips(t, key, values, cx) {
+    if (values.length < 2) return null;
+    const cur = values.includes(this.filter[key]) ? this.filter[key] : ALL;
+    const chip = (v, label) => div().id(`f-${key}-${v || "all"}`).flex_none().px(7).h(20).rounded(10)
+      .flex().items_center().text_size(11).cursor_pointer()
+      .when(cur === v, (el) => el.bg(t.selected).text_color(t.foreground))
+      .when(cur !== v, (el) => el.text_color(t.dim).hover((h) => h.bg(t.hover)))
+      .on_click((_e, cx) => this.setFilter(key, v, cx))
+      .child(label);
+    return h_flex().id(`fr-${key}`).px(8).gap(2).flex_none().overflow_x_scrollbar()
+      .children([chip(ALL, "전체"), ...values.map((v) => chip(v, v))]);
+  }
+
   // 이름: where was i 패널과 같은 규칙 — 직접 지은 탭 이름 → 에이전트가 단 제목 → 세션 이름
   tabName(a) {
     const generic = ["Claude Code", "agy", "opencode", "copilot", "codex"];
@@ -148,8 +177,7 @@ export default class Board extends View {
   badge(t, a) {
     const c = t[a.status] ?? t.dim;
     if (a.status === "working") return svg(ICON("spinner")).size(12).flex_none().text_color(t.working).spin(900);
-    if (a.status === "blocked" && !this.wide) return div().size(14).flex_none().rounded(4).bg(c + "26").text_size(10.5).font_bold().text_color(c).flex().items_center().justify_center().child("!");
-    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(c + "26").text_size(10.5).font_semibold().text_color(c).flex().items_center().child("나를 기다림");
+    if (a.status === "blocked") return div().size(14).flex_none().rounded(4).bg(c + "26").text_size(10.5).font_bold().text_color(c).flex().items_center().justify_center().child("!");
     if (a.status === "done") return div().size(8).flex_none().rounded(4).bg(c);
     return div().size(8).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
   }
@@ -158,7 +186,7 @@ export default class Board extends View {
     const s = this.sub(a);
     const wait = GROUP[a.status] === "wait";
     const mins = now - this.since(a);
-    const timeWord = a.status === "working" ? (mins < 60000 ? "방금 시작" : `${ago(mins)}째`) : a.status === "idle" ? `${ago(mins)} 전` : this.wide ? `${ago(mins)} 기다림` : ago(mins);
+    const timeWord = a.status === "working" ? (mins < 60000 ? "방금 시작" : `${ago(mins)}째`) : a.status === "idle" ? `${ago(mins)} 전` : ago(mins);
     const urgent = wait && mins > 10 * 60000;
     return v_flex()
       .id(`b-${a.address}`)
@@ -168,19 +196,14 @@ export default class Board extends View {
       .flex_none()
       .rounded(8)
       .when(a.focused, (el) => el.bg(t.selected))
-      .when(this.wide, (el) => el.border(1).border_color(t.border).bg(t.raised ?? t.chrome))
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
-      .on_click(() => {
-        run("pane.focus", { pane: a.pane });
-        if (this.wide && props()?.overlay) closeOverlay(props().overlay);
-      })
+      .on_click(() => run("pane.focus", { pane: a.pane }))
       .child(h_flex().gap(8).items_center()
         .when(Boolean(icon(a.program, 15, t.foreground)), (el) => el.child(icon(a.program, 15, t.foreground)))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5)
           .text_color(a.status === "idle" ? t.muted : t.foreground)
           .child(this.tabName(a)))
-        .when(this.wide, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(a.space_name)))
         .child(div().flex_none().text_size(11).text_color(urgent ? t.blocked : t.dim).child(timeWord))
         .child(this.badge(t, a)))
       .when(Boolean(s), (el) => el.child(h_flex().pl(23).gap(5).text_size(11.5).min_w(0)
@@ -199,33 +222,20 @@ export default class Board extends View {
       .child(div().text_color(color).child(g.label))
       .child(div().text_color(t.dim).child(String(n)))
       .child(div().flex_1())
-      .when(!this.wide, (el) => el.child(svg(ICON(`chevron-${open ? "down" : "right"}`)).size(11).text_color(t.dim)));
+      .child(svg(ICON(`chevron-${open ? "down" : "right"}`)).size(11).text_color(t.dim));
   }
 
   render(cx) {
     const t = theme();
     const now = Date.now();
     this.lastRender = now;
-    const list = this.sorted().filter((a) => GROUP[a.status]);
+    const opts = this.options();
+    const list = this.sorted().filter((a) => GROUP[a.status] && this.pass(a, opts));
     const by = (id) => list.filter((a) => GROUP[a.status] === id);
 
-    const title = h_flex().px(16).h(41).pt(14).pb(5).flex_none().items_center().justify_between()
-      .child(div().text_size(11.5).font_medium().text_color(t.dim).child(this.wide ? "세션 보드 — 누르면 그 칸으로" : "세션 보드"))
-      .child(div().id("b-wide").text_size(11).text_color(t.dim).cursor_pointer()
-        .hover((el) => el.text_color(t.foreground))
-        .tooltip(this.wide ? "닫기 (Esc)" : "넓게 보기 (⌘⌥A)")
-        .on_click(() => (this.wide ? closeOverlay(props().overlay) : this.openWide()))
-        .child(this.wide ? "닫기" : "넓게"));
-
-    if (this.wide) {
-      const col = (g) => v_flex().flex_1().h_full().min_w(0).min_h(0).gap(6)
-        .child(this.header(t, g, by(g.id).length))
-        .child(v_flex().id(`col-${g.id}`).flex_1().min_h(0).gap(6).overflow_y_scrollbar()
-          .children(by(g.id).map((a) => this.row(t, a, now))));
-      return v_flex().size_full().bg(t.chrome).text_size(13)
-        .child(title)
-        .child(h_flex().flex_1().min_h(0).items_start().px(12).pb(12).gap(12).children(GROUPS.map(col)));
-    }
+    const title = h_flex().px(16).h(41).pt(14).pb(5).flex_none().items_center()
+      .child(div().text_size(11.5).font_medium().text_color(t.dim).child("세션 보드"));
+    const filters = [this.chips(t, "space", opts.spaces, cx), this.chips(t, "agent", opts.agents, cx)].filter(Boolean);
 
     const rows = GROUPS.flatMap((g) => {
       const m = by(g.id);  // 세션이 없어도 묶음 머리는 남긴다(박정욱 12-01)
@@ -233,6 +243,7 @@ export default class Board extends View {
     });
     return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
       .child(title)
+      .when(filters.length > 0, (el) => el.child(v_flex().gap(3).pb(4).flex_none().children(filters)))
       .child(v_flex().id("b-list").flex_1().min_h(0).px(8).gap(2).overflow_y_scrollbar().children(rows));
   }
 }

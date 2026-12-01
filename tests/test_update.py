@@ -119,7 +119,6 @@ class UpdateTests(unittest.TestCase):
             "layout:main": {"cmd-alt-i": "layout.switch:main-progress"},
             "layout:main-progress": {
                 "cmd-alt-i": "layout.switch:main",
-                "cmd-alt-a": "where-was-i-board.wide",
                 "cmd-alt-w": "where-was-i-board.next",
                 "cmd-alt-b": "layout.toggle:board",
             },

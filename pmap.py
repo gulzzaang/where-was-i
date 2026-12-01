@@ -1566,6 +1566,19 @@ def _ms_iso(ms):
         return None
 
 
+def _iso_ms(ts):
+    """ISO 시각(예: 훅이 적은 `2026-12-01T06:18:06.890Z`)을 밀리초로. 못 읽으면 0."""
+    if not ts:
+        return 0
+    try:
+        d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return int(d.timestamp() * 1000)
+    except Exception:
+        return 0
+
+
 def _lsof_info(pid):
     """lsof 한 번으로 프로세스의 cwd 와 열어 둔 파일 경로 목록을 가져온다."""
     cwd, files = "", []
@@ -2335,9 +2348,77 @@ def build_copilot_map(path, alive, sid="", working_hint=False):
     )
 
 
+def session_map(s, argv=None):
+    """세션 하나의 지도 자료를 만든다(main 의 map 과 board 가 함께 쓴다)."""
+    argv = argv or []
+    if not s:
+        return {"error": "no-session"}
+    global SESSION_ALIVE
+    SESSION_ALIVE = "status" in s
+    agent = s.get("agent") or ""
+    if agent == "codex" or str(s.get("session", "")).startswith("codex:") or "--codex-file" in argv:
+        path = argv[argv.index("--codex-file") + 1] if "--codex-file" in argv else s["transcript"]
+        return _finalize_external_map(build_codex_map(path, SESSION_ALIVE and "--codex-file" not in argv), s)
+    if agent == "antigravity" or str(s.get("session", "")).startswith("agy:") or "--antigravity-file" in argv:
+        path = argv[argv.index("--antigravity-file") + 1] if "--antigravity-file" in argv else s["transcript"]
+        cid = str(s.get("session", ""))[4:] if str(s.get("session", "")).startswith("agy:") else ""
+        return _finalize_external_map(build_antigravity_map(path, SESSION_ALIVE and "--antigravity-file" not in argv, sid=cid), s)
+    if agent == "opencode" or str(s.get("session", "")).startswith("opencode:") or "--opencode-session" in argv:
+        oc_id = str(s.get("session", ""))[9:] if str(s.get("session", "")).startswith("opencode:") else argv[argv.index("--opencode-session") + 1]
+        return _finalize_external_map(build_opencode_map(s["transcript"], oc_id, SESSION_ALIVE), s)
+    if agent == "copilot" or str(s.get("session", "")).startswith("copilot:") or "--copilot-file" in argv:
+        path = argv[argv.index("--copilot-file") + 1] if "--copilot-file" in argv else s["transcript"]
+        cid = str(s.get("session", ""))[8:] if str(s.get("session", "")).startswith("copilot:") else ""
+        return _finalize_external_map(
+            build_copilot_map(path, SESSION_ALIVE and "--copilot-file" not in argv, sid=cid, working_hint=bool(s.get("working_hint"))), s)
+    hook_state = read_hook_state(s["session"])
+    m = cached_map(s["session"], s.get("transcript"), hook_state=hook_state)
+    overlay_live(m, s.get("status") or "", hook_state=hook_state)
+    helper_running = any(h for h in (m.get("now") or []) if h.get("name") != "세션이 직접")
+    bind_turns(m, m.get("status") == "working" and not helper_running)
+    m.pop("turns", None)
+    m.update(name=s.get("name") or "", named=s.get("named"), terminal=s.get("terminal"), cwd=s.get("cwd"))
+    return m
+
+
+def board_rows(sessions):
+    """보드 한 줄씩: herdr 칸(터미널)마다 이름 · 에이전트 · 다음 · 지금 · 하던 일 · 마지막 말 · 상태 시각."""
+    out = {}
+    for s in sessions:
+        t = s.get("terminal")
+        if not t or t in out:  # 목록이 최근 순이라 최근 세션이 이긴다
+            continue
+        row = {"name": s.get("name") or "", "agent": s.get("agent") or "claude"}
+        try:
+            m = session_map(s)
+            items = ((m.get("ahead") or {}).get("items") or [])
+            nxt = next((i for i in items if i.get("state") != "done"), None)
+            row["next"] = nxt.get("title") if nxt else ""
+            row["left"] = sum(1 for i in items if i.get("state") != "done")
+            now = [h for h in (m.get("now") or []) if h.get("now")]
+            row["now"] = now[0]["now"] if now else ""
+            cards = [c for ph in (m.get("phases") or []) for c in (ph.get("cards") or [])]
+            last = max(cards, key=lambda c: c.get("start_ts") or 0) if cards else None
+            row["doing"] = first_sentence(last.get("title") or "", 60) if last else ""
+            row["said"] = first_sentence(m.get("last_words") or "", 60)
+            row["since"] = _iso_ms((read_hook_state(s.get("session")) or {}).get("status_ts"))
+        except Exception as e:  # 한 세션이 깨져도 보드는 나머지 칸을 그린다
+            row["err"] = str(e)[:80]
+        out[t] = row
+    return out
+
+
+def board():
+    """전체 보기: 세션 목록을 한 번만 읽고 칸마다 한 줄."""
+    print(json.dumps(board_rows(list_sessions()), ensure_ascii=False))
+    return 0
+
+
 def main(argv):
     if len(argv) >= 2 and argv[1] in ("journal", "find", "nags"):
         return {"journal": history.cli_journal, "find": history.cli_find, "nags": history.cli_nags}[argv[1]](argv[2:])
+    if len(argv) >= 2 and argv[1] == "board":
+        return board()
     if len(argv) < 2 or argv[1] not in ("list", "map"):
         print(__doc__)
         return 2
@@ -2388,39 +2469,7 @@ def main(argv):
     if not s or (not s.get("transcript") and not s.get("hooked")):
         print(json.dumps({"error": "no-session", "terminal": term, "session": sid}, ensure_ascii=False))
         return 0
-    global SESSION_ALIVE
-    SESSION_ALIVE = "status" in s
-    agent = s.get("agent") or ""
-    if agent == "codex" or str(s.get("session", "")).startswith("codex:") or "--codex-file" in argv:
-        path = argv[argv.index("--codex-file") + 1] if "--codex-file" in argv else s["transcript"]
-        m = build_codex_map(path, SESSION_ALIVE and "--codex-file" not in argv)
-        print(json.dumps(_finalize_external_map(m, s), ensure_ascii=False))
-        return 0
-    if agent == "antigravity" or str(s.get("session", "")).startswith("agy:") or "--antigravity-file" in argv:
-        path = argv[argv.index("--antigravity-file") + 1] if "--antigravity-file" in argv else s["transcript"]
-        cid = str(s.get("session", ""))[4:] if str(s.get("session", "")).startswith("agy:") else ""
-        m = build_antigravity_map(path, SESSION_ALIVE and "--antigravity-file" not in argv, sid=cid)
-        print(json.dumps(_finalize_external_map(m, s), ensure_ascii=False))
-        return 0
-    if agent == "opencode" or str(s.get("session", "")).startswith("opencode:") or "--opencode-session" in argv:
-        oc_id = str(s.get("session", ""))[9:] if str(s.get("session", "")).startswith("opencode:") else argv[argv.index("--opencode-session") + 1]
-        m = build_opencode_map(s["transcript"], oc_id, SESSION_ALIVE)
-        print(json.dumps(_finalize_external_map(m, s), ensure_ascii=False))
-        return 0
-    if agent == "copilot" or str(s.get("session", "")).startswith("copilot:") or "--copilot-file" in argv:
-        path = argv[argv.index("--copilot-file") + 1] if "--copilot-file" in argv else s["transcript"]
-        cid = str(s.get("session", ""))[8:] if str(s.get("session", "")).startswith("copilot:") else ""
-        m = build_copilot_map(path, SESSION_ALIVE and "--copilot-file" not in argv, sid=cid, working_hint=bool(s.get("working_hint")))
-        print(json.dumps(_finalize_external_map(m, s), ensure_ascii=False))
-        return 0
-    hook_state = read_hook_state(s["session"])
-    m = cached_map(s["session"], s.get("transcript"), hook_state=hook_state)
-    overlay_live(m, s.get("status") or "", hook_state=hook_state)
-    helper_running = any(h for h in (m.get("now") or []) if h.get("name") != "세션이 직접")
-    bind_turns(m, m.get("status") == "working" and not helper_running)
-    m.pop("turns", None)
-    m.update(name=s.get("name") or "", named=s.get("named"), terminal=s.get("terminal"), cwd=s.get("cwd"))
-    print(json.dumps(m, ensure_ascii=False))
+    print(json.dumps(session_map(s, argv), ensure_ascii=False))
     return 0
 
 

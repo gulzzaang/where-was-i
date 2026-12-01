@@ -534,6 +534,7 @@ export default class WhereWasI extends View {
         v_flex().px(14).pt(10).pb(12).gap(10).children(parts),
       ]),
       h_flex().items_center().px(14).py(6).border_t(1).border_color(t.border).children([
+        d.update_warn ? div().id("update-warn").pr(8).text_size(10).text_color(t.blocked).child(`자동 업데이트 실패 · ${d.update_warn}`) : div(),
         div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(`${d.source === "hook+log" ? "훅 + 대화 기록" : d.source === "db" ? "OpenCode 기록에서 읽음" : "대화 기록에서 읽음"} · ${d.built}${this.busy ? " · 다시 읽는 중" : ""}`),
         div().id("nags-btn").px(6).rounded(5).hover((s) => s.bg(t.raised))
           .on_click((_e, cx) => { this.showNags = !this.showNags; if (this.showNags) this.loadNags(cx); cx.notify(); })

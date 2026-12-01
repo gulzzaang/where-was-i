@@ -2348,8 +2348,28 @@ def build_copilot_map(path, alive, sid="", working_hint=False):
     )
 
 
+def _with_update_warn(m):
+    """자동 업데이트 실패 경고 파일이 있으면 지도에 첫 줄을 붙인다(다음 성공 때 사라진다)."""
+    if not isinstance(m, dict) or "error" in m:
+        return m
+    try:
+        if os.path.exists(os.path.join(CACHE, "update.warn")):
+            with open(os.path.join(CACHE, "update.warn"), encoding="utf-8") as f:
+                first = (f.readline() or "").strip()
+            if first:
+                m["update_warn"] = first
+    except OSError:
+        pass
+    return m
+
+
 def session_map(s, argv=None):
     """세션 하나의 지도 자료를 만든다(main 의 map 과 board 가 함께 쓴다)."""
+    return _with_update_warn(_session_map(s, argv))
+
+
+def _session_map(s, argv=None):
+    """세션 하나의 지도 자료(JSON dict) — session_map 이 감싼다."""
     argv = argv or []
     if not s:
         return {"error": "no-session"}

@@ -31,6 +31,10 @@ BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")
 LAYOUT = os.path.join(APP, "layouts", "main-progress.json")
 KEYS = os.path.join(APP, "keys.json")
 CACHE = os.path.join(HOME, ".cache", "where-was-i")
+AUTO_FLAG = os.path.join(CACHE, "auto-update.on")
+UPDATE_STAMP = os.path.join(CACHE, "update.stamp")
+UPDATE_LOG = os.path.join(CACHE, "update.log")
+UPDATE_WARN = os.path.join(CACHE, "update.warn")
 OURS = [("global", "cmd-shift-i", "layout.toggle:where-was-i"),
         ("layout:main", "cmd-alt-i", "layout.switch:main-progress"),
         ("layout:main-progress", "cmd-alt-i", "layout.switch:main"),
@@ -321,13 +325,149 @@ def install():
     print("끝. herdr 에서 ⌘⌥I 를 누르면 패널이 나온다.")
 
 
-def update():
-    r = subprocess.run(["git", "-C", REPO, "pull", "--ff-only"], capture_output=True, text=True)
-    print((r.stdout or r.stderr).strip() or "git pull 끝")
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+
+
+def can_pull(repo):
+    """받아도 되는지: (True, "") 또는 (False, 이유). 고치던 작업본 · 올리지 않은 커밋은 받지 않는다."""
+    _git(repo, "fetch", "--quiet")
+    st = _git(repo, "status", "--porcelain")
+    if st.returncode == 0 and st.stdout.strip():
+        return False, "고친 파일이 있음"
+    up = _git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if up.returncode != 0 or not up.stdout.strip():
+        return False, "따라가는 원격 브랜치 없음"
+    ahead = _git(repo, "rev-list", "--count", "@{u}..HEAD")
+    try:
+        n = int((ahead.stdout or "0").strip() or 0)
+    except ValueError:
+        n = 0
+    if n > 0:
+        return False, "올리지 않은 커밋이 있음"
+    return True, ""
+
+
+def _has_our_hooks():
+    try:
+        with open(CLAUDE_SETTINGS, encoding="utf-8") as f:
+            settings = json.load(f)
+    except Exception:
+        return False
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    return any(_is_our_hook_group(g) for groups in hooks.values() if isinstance(groups, list) for g in groups)
+
+
+def _add_missing_keys():
+    """단축키는 빈 키에만 넣는다(이미 다른 뜻이 걸린 키는 건너뛴다). 바뀐 게 있으면 True."""
+    if not os.path.exists(KEYS):
+        return False
+    k = json.load(open(KEYS))
+    changed = False
+    for sec, key, act in OURS:
+        if k.get(sec, {}).get(key):
+            continue
+        k.setdefault(sec, {})[key] = act
+        changed = True
+    if changed:
+        json.dump(k, open(KEYS, "w"), ensure_ascii=False, indent=2)
+    return changed
+
+
+def update(repo=REPO, quiet=False):
+    """새로 받고 바뀐 mod 파일만 다시 복사한다. 레이아웃 · 단축키 · 훅은 없을 때만 넣는다."""
+    def say(msg):
+        if not quiet and msg:
+            print(msg)
+
+    ok, reason = can_pull(repo)
+    if not ok:
+        say(f"건너뜀 — {reason}")
+        return 0
+    r = _git(repo, "pull", "--ff-only")
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
     if r.returncode != 0:
-        print("✗ 새로 받기 실패 — 저장소에 고친 파일이 있는지 보세요")
-        sys.exit(1)
-    install()
+        os.makedirs(CACHE, exist_ok=True)
+        first = next((ln for ln in out.splitlines() if ln.strip()), "새로 받기 실패")
+        with open(UPDATE_WARN, "w", encoding="utf-8") as f:
+            f.write(first + "\n")
+        say(out or "✗ 새로 받기 실패")
+        return 1
+    say(out or "git pull 끝")
+
+    pmap_path = os.path.join(repo, "pmap.py")
+    changed = copy_mod(os.path.join(repo, "herdr-mod", "where-was-i"), MOD_DST, pmap_path)
+    changed += copy_mod(os.path.join(repo, "herdr-mod", "where-was-i-board"), BOARD_DST, pmap_path)
+    say("바뀐 mod 파일: " + (", ".join(changed) if changed else "없음"))
+
+    if not os.path.exists(LAYOUT):
+        install()
+    else:
+        d = json.load(open(LAYOUT))
+        res = add_board_block(d)
+        if res == "added":
+            json.dump(d, open(LAYOUT, "w"), ensure_ascii=False, indent=1)
+        elif res == "no-host":
+            say("보드 자리를 못 찾아 건너뜀 — 사이드바의 Agents 목록 블록이 없는 herdr 판")
+    _add_missing_keys()
+    if not _has_our_hooks() and (os.path.isdir(CLAUDE_DIR) or shutil.which("claude")):
+        install_hooks()
+        say("Claude 훅 넣음(토큰 0)")
+
+    if os.path.exists(UPDATE_WARN):
+        os.remove(UPDATE_WARN)
+    return 0
+
+
+def auto_update(arg):
+    os.makedirs(CACHE, exist_ok=True)
+    if arg == "on":
+        with open(AUTO_FLAG, "w", encoding="utf-8") as f:
+            f.write("1\n")
+        print("자동 업데이트 켜짐 — 세션을 열 때 한 시간에 한 번 새 버전을 받는다")
+        return 0
+    if arg == "off":
+        if os.path.exists(AUTO_FLAG):
+            os.remove(AUTO_FLAG)
+        print("자동 업데이트 꺼짐")
+        return 0
+    if arg == "status":
+        print("자동 업데이트", "켜짐" if os.path.exists(AUTO_FLAG) else "꺼짐")
+        if os.path.exists(UPDATE_STAMP):
+            print("마지막 update:", time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(UPDATE_STAMP))))
+        if os.path.exists(UPDATE_WARN):
+            try:
+                with open(UPDATE_WARN, encoding="utf-8") as f:
+                    first = (f.readline() or "").strip()
+            except OSError:
+                first = ""
+            if first:
+                print("경고:", first)
+        return 0
+    print(__doc__)
+    return 2
+
+
+def maybe_auto_update(now=None):
+    """켜져 있고 마지막 update 가 한 시간 넘었으면 update 를 백그라운드로 띄우고 기다리지 않는다."""
+    if not os.path.exists(AUTO_FLAG):
+        return False
+    now = time.time() if now is None else now
+    try:
+        if os.path.exists(UPDATE_STAMP) and now - os.path.getmtime(UPDATE_STAMP) < 3600:
+            return False
+    except OSError:
+        pass
+    os.makedirs(CACHE, exist_ok=True)
+    with open(UPDATE_STAMP, "w", encoding="utf-8") as f:
+        f.write(str(int(now)))
+    script = os.environ.get("WWI_SETUP_SCRIPT") or __file__
+    with open(UPDATE_LOG, "a", encoding="utf-8") as log:
+        subprocess.Popen([sys.executable, script, "update", "--quiet"],
+                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    return True
 
 
 def uninstall():
@@ -363,7 +503,9 @@ if __name__ == "__main__":
     if cmd == "install":
         install()
     elif cmd == "update":
-        update()
+        sys.exit(update(quiet="--quiet" in sys.argv[2:]))
+    elif cmd == "auto-update":
+        sys.exit(auto_update(sys.argv[2] if len(sys.argv) > 2 else "status"))
     elif cmd == "uninstall":
         uninstall()
     else:

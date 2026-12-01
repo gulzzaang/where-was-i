@@ -248,6 +248,18 @@ def summarize_tool_result(tool, inp, resp):
     return ""
 
 
+def auto_update_tick():
+    """auto-update 가 켜져 있으면 update 를 백그라운드로 띄운다. 무슨 일이 있어도 훅은 막지 않는다."""
+    try:
+        scripts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import herdr_setup
+        herdr_setup.maybe_auto_update()
+    except Exception:
+        pass
+
+
 def handle(data):
     sid = data.get("session_id")
     if not sid:
@@ -265,6 +277,7 @@ def handle(data):
             "tr": data.get("transcript_path") or "",
             "src": data.get("source") or "",
         })
+        auto_update_tick()
         return
 
     if ev_name == "SessionEnd":

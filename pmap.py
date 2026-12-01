@@ -329,6 +329,8 @@ def read_hook_state(sid):
                     hst["status_ts"] = ts
                 if tool == "Agent" and tid in hst["agent_tools"] and res != "async":
                     hst["agent_tools"][tid]["done_ts"] = ts
+                if tool == "Agent" and tid in hst["agent_tools"] and d.get("spawned"):
+                    hst["agent_tools"][tid]["spawned"] = d["spawned"]
                 _apply_hook_result(hst["main_ev"], ts, res)
         elif ev == "tool_fail":
             hst["permission"] = None
@@ -1057,6 +1059,8 @@ def build_map(sid, tr, hook_state=None):
                 ev = new_ev()
                 ev["first"] = ev["last"] = h["start"]
             ended = (st.get("ended") or {}).get(h["id"])
+            if not h.get("agent_id") and (hook_agent_tools.get(h["id"]) or {}).get("spawned"):
+                h["agent_id"] = hook_agent_tools[h["id"]]["spawned"]  # meta 가 쌓이기 전에도 훅 기록과 잇는다
             h_aid, hsub = find_hook_sub(h)
             if hsub:
                 matched_aids.add(h_aid)

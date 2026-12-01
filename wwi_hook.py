@@ -237,6 +237,10 @@ def summarize_tool_result(tool, inp, resp):
                 return "pass"
         return ""
     if tool == "Agent":
+        # 새 Claude Code 는 비동기로 띄우면 {"isAsync": true, "status": "async_launched", …} 구조로 준다(12-01).
+        # 글로 「Async agent launched」 를 찾던 옛 방식만으로는 띄운 즉시 「끝남」으로 적혔다.
+        if isinstance(resp, dict) and (resp.get("isAsync") is True or resp.get("status") == "async_launched"):
+            return "async"
         out = text_from_response(resp)
         if "Async agent launched" in out or "launched successfully" in out:
             return "async"
@@ -303,6 +307,10 @@ def handle(data):
         rec = {"ts": ts, "ev": "post_tool", "tool": tool, "id": data.get("tool_use_id") or ""}
         if res:
             rec["res"] = res
+        # 띄운 서브에이전트의 id — 이 Agent 호출과 SubagentStart 기록을 바로 잇는다(12-01)
+        resp = data.get("tool_response")
+        if tool == "Agent" and isinstance(resp, dict) and isinstance(resp.get("agentId"), str):
+            rec["spawned"] = resp["agentId"][:80]
         if aid:
             rec["aid"] = aid
         append_event(sid, rec)

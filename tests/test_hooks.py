@@ -274,6 +274,39 @@ class HookIntegrationTests(unittest.TestCase):
         self.assertEqual(mp_p["status"], "asking")
         self.assertIn("git push origin main", mp_p["asked"])
 
+    def test_async_subagent_card_links_to_hook_at_once(self):
+        """비동기 서브에이전트(12-01): 띄운 직후에도 카드 하나만, 「일하는 중」으로 — 구조 응답의 agentId 로 훅 기록과 잇는다."""
+        sid = "sess-async-link"
+        sdir = self.home / ".claude" / "sessions"
+        pdir = self.home / ".claude" / "projects" / "-tmp-async"
+        sdir.mkdir(parents=True)
+        pdir.mkdir(parents=True)
+        tr = pdir / f"{sid}.jsonl"
+        lines = [
+            {"type": "user", "timestamp": "2026-12-01T07:46:10.000Z", "message": {"content": "서브에이전트로 조사해 줘"}},
+            {"type": "assistant", "timestamp": "2026-12-01T07:46:13.000Z", "message": {"content": [
+                {"type": "tool_use", "id": "tu-async", "name": "Agent",
+                 "input": {"description": "패널 시험 두 번째", "subagent_type": "Explore", "prompt": "읽기만", "run_in_background": True}}]}},
+            {"type": "user", "timestamp": "2026-12-01T07:46:13.100Z", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "tu-async", "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}},
+        ]
+        tr.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8")
+        (sdir / f"{os.getpid()}.json").write_text(json.dumps({
+            "pid": os.getpid(), "sessionId": sid, "cwd": "/tmp/async", "status": "busy",
+        }), encoding="utf-8")
+        self.run_hook({"session_id": sid, "hook_event_name": "SessionStart", "cwd": "/tmp/async", "transcript_path": str(tr)})
+        self.run_hook({"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_use_id": "tu-async",
+                       "tool_input": {"description": "패널 시험 두 번째", "subagent_type": "Explore", "prompt": "읽기만"}})
+        self.run_hook({"session_id": sid, "hook_event_name": "SubagentStart", "agent_id": "bg77", "agent_type": "Explore"})
+        self.run_hook({"session_id": sid, "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "tu-async",
+                       "tool_response": {"isAsync": True, "status": "async_launched", "agentId": "bg77", "description": "패널 시험 두 번째"}})
+
+        mp = self.run_pmap("map", "--session", sid)
+        cards = [c for p in mp["phases"] for c in p["cards"] if not c.get("direct")]
+        self.assertEqual(len(cards), 1, [c.get("title") for c in cards])
+        self.assertEqual(cards[0]["state"], "working")
+        self.assertEqual(mp["helpers"], 1)
+
     def test_pre_install_jsonl_only_fallback(self):
         """훅 기록이 없는 기존 세션(설치 전 세션)도 기존대로 정확히 동작한다."""
         sid = "sess-legacy"

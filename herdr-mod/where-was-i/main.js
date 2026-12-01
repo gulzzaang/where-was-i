@@ -95,7 +95,9 @@ export default class WhereWasI extends View {
     this.tick = 0;
     cx.timer.every(5000, (cx) => {
       this.tick += 1;
-      const idle = this.data && this.data.status !== "working";
+      // 세션 본체가 쉬어도 서브에이전트가 일하는 중이면(now 에 세션 말고 다른 것이 있으면) 5초마다 읽는다(12-01)
+      const helperBusy = (this.data?.now ?? []).some((n) => n.name !== "세션이 직접");
+      const idle = this.data && this.data.status !== "working" && !helperBusy;
       if (!idle || this.tick % 4 === 0) this.refresh(cx);
     });
   }

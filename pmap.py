@@ -438,13 +438,28 @@ def hook_session_status(hst):
 _PROC_CACHE = None
 _PY_COMM = re.compile(r"^python[0-9.]*$")
 _PS_LINE = re.compile(
-    r"^\s*(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S+)\s*(.*)$"
+    r"^\s*(\d+)\s+(\d+)\s+("
+    r"[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}"
+    r"|\d{4}년\s*\d{1,2}월\s*\d{1,2}일(?:\s+\S+)?\s*\d{1,2}시\s*\d{1,2}분\s*\d{1,2}초"
+    r")\s+(\S+)\s*(.*)$"
 )
 
 
 def reset_proc_cache():
     global _PROC_CACHE
     _PROC_CACHE = None
+
+
+def _parse_lstart(lstart):
+    """ps lstart → epoch. 영어(`Tue Dec  1 16:52:10 2026`)와 한글(`2026년 12월 1일 화요일 18시 45분 28초`) 둘 다."""
+    s = " ".join(str(lstart or "").split())
+    m = re.match(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일.*?(\d{1,2})시\s*(\d{1,2})분\s*(\d{1,2})초", s)
+    try:
+        if m:
+            return datetime(*(int(x) for x in m.groups())).timestamp()
+        return datetime.strptime(s, "%a %b %d %H:%M:%S %Y").timestamp()
+    except ValueError:
+        return 0.0
 
 
 def _parse_ps(ps_text):
@@ -454,12 +469,8 @@ def _parse_ps(ps_text):
         if not m:
             continue
         pid, ppid, lstart, comm, args = m.groups()
-        try:
-            start = datetime.strptime(" ".join(lstart.split()), "%a %b %d %H:%M:%S %Y").timestamp()
-        except ValueError:
-            start = 0.0
         table[int(pid)] = {
-            "pid": int(pid), "ppid": int(ppid), "start": float(start),
+            "pid": int(pid), "ppid": int(ppid), "start": float(_parse_lstart(lstart)),
             "comm": os.path.basename(comm), "args": args,
         }
     return table
@@ -498,16 +509,19 @@ def cli_kind_of_proc(p):
     """프로세스 하나가 어떤 CLI 인지(relay · agy · opencode · codex). opencode serve 데몬은 None."""
     comm = str(p.get("comm") or "").lower()
     args = str(p.get("args") or "")
-    if comm in ("agy", "antigravity", "antigravity-cli"):
+    argv0 = os.path.basename(args.split()[0]).lower() if args.split() else ""
+    names = (comm, argv0)
+    # macOS 의 ps comm 은 16자에서 잘린다(예: `/opt/homebrew/Ce`) → args 앞부분도 함께 본다
+    if "relay.py" in args and (any(_PY_COMM.match(n) for n in names) or any("python" in n for n in names)):
+        return "relay"
+    if any(n in ("agy", "antigravity", "antigravity-cli") for n in names):
         return "agy"
-    if comm == "opencode":
+    if any(n == "opencode" for n in names):
         if re.search(r"(?:^|\s)serve(?:\s|$)", args):
             return None
         return "opencode"
-    if comm == "codex":
+    if any(n == "codex" for n in names):
         return "codex"
-    if _PY_COMM.match(comm) and "relay.py" in args:
-        return "relay"
     return None
 
 
@@ -1926,7 +1940,7 @@ def codex_procs(table=None):
     out = []
     table = proc_table() if table is None else table
     for p in (table or {}).values():
-        if p.get("comm") != "codex":
+        if cli_kind_of_proc(p) != "codex":
             continue
         pid = str(p["pid"])
         roll = None
@@ -2229,8 +2243,8 @@ def antigravity_procs(table=None):
     seen_conv = set()
     table = proc_table() if table is None else table
     for p in (table or {}).values():
-        pid, comm = str(p["pid"]), os.path.basename(p.get("comm") or "")
-        if comm not in ("agy", "antigravity-cli", "antigravity"):
+        pid = str(p["pid"])
+        if cli_kind_of_proc(p) != "agy":
             continue
         cwd, files = _lsof_info(pid)
         conv_id, tr = None, None
@@ -2426,9 +2440,8 @@ def opencode_sessions(db_path=None, table=None, claude_pids=None):
     table = proc_table() if table is None else table
     try:
         for p in (table or {}).values():
-            pid, comm = str(p["pid"]), os.path.basename(p.get("comm") or "")
-            args = p.get("args") or ""
-            if comm != "opencode" or re.search(r"(?:^|\s)serve(?:\s|$)", args):
+            pid = str(p["pid"])
+            if cli_kind_of_proc(p) != "opencode":
                 continue
             if claude_pids and under_claude(table, p["pid"], claude_pids):
                 continue

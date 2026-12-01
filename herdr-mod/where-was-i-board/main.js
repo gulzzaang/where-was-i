@@ -150,7 +150,8 @@ export default class Board extends View {
       .when(cur !== v, (el) => el.text_color(t.dim).hover((h) => h.bg(t.hover)))
       .on_click((_e, cx) => this.setFilter(key, v, cx))
       .child(label);
-    return h_flex().id(`fr-${key}`).px(8).gap(2).flex_none().overflow_x_scrollbar()
+    // 높이를 정해 둔다 — 가로 스크롤 영역은 높이가 0 으로 잡혀 아래 묶음 머리와 겹쳤다(12-01)
+    return h_flex().id(`fr-${key}`).px(8).h(24).min_h(24).gap(2).flex_none().items_center().overflow_x_scrollbar()
       .children([chip(ALL, "전체"), ...values.map((v) => chip(v, v))]);
   }
 

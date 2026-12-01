@@ -228,12 +228,14 @@ def read_hook_state(sid):
     if reset:
         hst = {}
     if not lines and hst.get("has_hooks"):
+        hst.setdefault("clis", [])
         return hst
     hst["has_hooks"] = True
     hst["offset"] = off
     hst.setdefault("subagents", {})
     hst.setdefault("agent_tools", {})
     hst.setdefault("main_ev", new_ev())
+    hst.setdefault("clis", [])
 
     for d in lines:
         ts = d.get("ts") or ""
@@ -279,6 +281,9 @@ def read_hook_state(sid):
             info = d.get("info") or {}
             aid = d.get("aid") or ""
             tid = d.get("id") or ""
+            cli = info.get("cli")
+            if isinstance(cli, dict) and tid:
+                hst["clis"].append({"id": tid, "ts": ts, **cli, "fg_done": None})
             if aid:
                 sub = hst["subagents"].setdefault(aid, {
                     "agent_id": aid, "agent_type": "", "started_at": ts, "ended_at": None,
@@ -317,6 +322,12 @@ def read_hook_state(sid):
             res = d.get("res") or ""
             aid = d.get("aid") or ""
             tid = d.get("id") or ""
+            if tid:
+                for c in hst["clis"]:
+                    if c.get("id") == tid:
+                        if c.get("bg") is False:
+                            c["fg_done"] = ts
+                        break
             if aid:
                 sub = hst["subagents"].get(aid)
                 if sub:
@@ -402,6 +413,7 @@ def read_hook_state(sid):
                 hst["last_stop_msg"] = d["last"]
                 hst["last_stop_ts"] = ts
 
+    hst["clis"] = (hst.get("clis") or [])[-20:]
     save_state(cpath, hst)
     return hst
 
@@ -418,6 +430,256 @@ def hook_session_status(hst):
     if hst.get("status") == "idle":
         return "idle"
     return ""
+
+
+# ── 프로세스 표 · 세션이 띄운 CLI ──────────────────────────
+# pmap 한 번 실행에 ps 는 한 번만 읽고, 그 표로 relay · agy · opencode · codex 자손을 찾는다.
+
+_PROC_CACHE = None
+_PY_COMM = re.compile(r"^python[0-9.]*$")
+_PS_LINE = re.compile(
+    r"^\s*(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S+)\s*(.*)$"
+)
+
+
+def reset_proc_cache():
+    global _PROC_CACHE
+    _PROC_CACHE = None
+
+
+def _parse_ps(ps_text):
+    table = {}
+    for line in (ps_text or "").splitlines():
+        m = _PS_LINE.match(line)
+        if not m:
+            continue
+        pid, ppid, lstart, comm, args = m.groups()
+        try:
+            start = datetime.strptime(" ".join(lstart.split()), "%a %b %d %H:%M:%S %Y").timestamp()
+        except ValueError:
+            start = 0.0
+        table[int(pid)] = {
+            "pid": int(pid), "ppid": int(ppid), "start": float(start),
+            "comm": os.path.basename(comm), "args": args,
+        }
+    return table
+
+
+def proc_table(ps_text=None):
+    """`ps -axo pid=,ppid=,lstart=,comm=,args=` 한 번으로 만든 프로세스 표(이 실행 안에서 한 번만 읽는다)."""
+    global _PROC_CACHE
+    if ps_text is not None:
+        return _parse_ps(ps_text)
+    if _PROC_CACHE is None:
+        try:
+            out = subprocess.run(
+                ["ps", "-axo", "pid=,ppid=,lstart=,comm=,args="],
+                capture_output=True, text=True, timeout=3,
+            ).stdout
+        except Exception:
+            out = ""
+        _PROC_CACHE = _parse_ps(out)
+    return _PROC_CACHE
+
+
+def descendants(table, pid):
+    kids = {}
+    for p in (table or {}).values():
+        kids.setdefault(p.get("ppid"), []).append(p)
+    out, stack = [], list(kids.get(pid, []))
+    while stack:
+        p = stack.pop()
+        out.append(p)
+        stack.extend(kids.get(p.get("pid"), []))
+    return out
+
+
+def cli_kind_of_proc(p):
+    """프로세스 하나가 어떤 CLI 인지(relay · agy · opencode · codex). opencode serve 데몬은 None."""
+    comm = str(p.get("comm") or "").lower()
+    args = str(p.get("args") or "")
+    if comm in ("agy", "antigravity", "antigravity-cli"):
+        return "agy"
+    if comm == "opencode":
+        if re.search(r"(?:^|\s)serve(?:\s|$)", args):
+            return None
+        return "opencode"
+    if comm == "codex":
+        return "codex"
+    if _PY_COMM.match(comm) and "relay.py" in args:
+        return "relay"
+    return None
+
+
+def under_claude(table, pid, claude_pids):
+    """이 프로세스의 조상 중에 살아 있는 Claude 세션 PID 가 있는지."""
+    seen = set()
+    try:
+        cur = int(pid)
+    except (TypeError, ValueError):
+        return False
+    while cur in (table or {}) and cur not in seen:
+        seen.add(cur)
+        ppid = table[cur].get("ppid")
+        if ppid in (claude_pids or set()):
+            return True
+        cur = ppid
+    return False
+
+
+def _cli_model(args):
+    m = re.search(r"(?:^|\s)(?:-m|--model)\s+(\S+)", str(args or ""))
+    return m.group(1) if m else ""
+
+
+def _cli_prompt(kind, args):
+    s = str(args or "")
+    if kind == "agy":
+        m = re.search(r'(?:^|\s)(?:-p|--prompt)\s+(?:"([^"]*)"|(\S+))', s)
+        return (m.group(1) or m.group(2)) if m else ""
+    toks = s.split()
+    out, i = [], 1
+    while i < len(toks):
+        t = toks[i]
+        if t in ("-m", "--model"):
+            i += 2
+            continue
+        if t.startswith("-") or t in ("run", "exec"):
+            i += 1
+            continue
+        out.append(t)
+        i += 1
+    return out[-1] if out else ""
+
+
+def _relay_run_of_args(args):
+    m = re.search(r"(?:^|\s)--run\s+(\S+)", str(args or ""))
+    return m.group(1) if m else ""
+
+
+RELAY_END_LINE = re.compile(r"^-\s*\d{2}:\d{2}:\d{2}\s+끝\s*—")
+
+
+def relay_lines(run, brief="지시서.md"):
+    """relay 지시 폴더의 진행.md 줄. 폴더가 없거나 못 읽으면 빈 목록."""
+    try:
+        with open(os.path.join(os.path.expanduser(str(run or "")), "진행.md"), encoding="utf-8",
+                  errors="replace") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def relay_ended(run):
+    return any(RELAY_END_LINE.match(line.strip()) for line in relay_lines(run))
+
+
+def match_clis(sid, hook_clis, table, claude_pid, now):
+    """훅이 적은 CLI 기록과 claude PID 아래 실제 프로세스를 짝지어 카드 자료를 만든다.
+    짝을 한 번이라도 봤거나(캐시) 포그라운드 post_tool · relay 진행.md 가 있으면 증거로 친다."""
+    table = table or {}
+    cli_procs = [p for p in (descendants(table, claude_pid) if claude_pid else []) if cli_kind_of_proc(p)]
+    relay_pids = {p["pid"] for p in cli_procs if cli_kind_of_proc(p) == "relay"}
+
+    def under_any_relay(p):
+        cur, seen = p.get("pid"), set()
+        while cur in table and cur not in seen:
+            seen.add(cur)
+            if cur in relay_pids:
+                return True
+            cur = table[cur].get("ppid")
+        return False
+
+    os.makedirs(CACHE, exist_ok=True)
+    cpath = os.path.join(CACHE, safe_sid(sid) + ".clis.json")
+    st = load_state(cpath, {})
+    seen = st.get("seen") or {}
+    ended_at = st.get("ended") or {}
+    out, matched = [], set()
+
+    for c in hook_clis or []:
+        kind = c.get("kind") or ""
+        if kind not in ("relay", "agy", "opencode", "codex"):
+            continue
+        cid = c.get("id") or ""
+        if not cid:
+            continue
+        pair = None
+        if kind == "relay":
+            run = c.get("run") or ""
+            for p in cli_procs:
+                if cli_kind_of_proc(p) == "relay" and run and _relay_run_of_args(p.get("args")) == run:
+                    pair = p
+                    break
+        else:
+            hook_ms = _iso_ms(c.get("ts"))
+            cands = [p for p in cli_procs
+                     if cli_kind_of_proc(p) == kind and not under_any_relay(p)
+                     and -2000 <= (p.get("start", 0) * 1000 - hook_ms) <= 30000]
+            if cands:
+                pair = min(cands, key=lambda p: p.get("start", 0))
+
+        children = []
+        if pair:
+            pid = pair["pid"]
+            matched.add(pid)
+            seen[cid] = {"pid": pid, "kind": kind, "start": pair.get("start"), "args": pair.get("args") or ""}
+            ended_at.pop(cid, None)
+            if kind == "relay":
+                for q in descendants(table, pid):
+                    ck = cli_kind_of_proc(q)
+                    if ck and ck != "relay":
+                        children.append({"kind": ck, "model": _cli_model(q.get("args")), "pid": q["pid"]})
+                        matched.add(q["pid"])
+            state = "working"
+            if kind == "relay" and relay_ended(c.get("run")):
+                state, pair = "done", None
+            end = None
+        elif cid in seen:
+            pid = seen[cid].get("pid")
+            state, end = "done", ended_at.setdefault(cid, now)
+            pair = None
+        elif c.get("fg_done"):
+            pid = None
+            state = "done"
+            end = (_iso_ms(c.get("fg_done")) or 0) / 1000.0
+            pair = None
+        elif kind == "relay" and os.path.exists(os.path.join(os.path.expanduser(str(c.get("run") or "")), "진행.md")):
+            pid = None
+            state, end = "done", now
+            pair = None
+        else:
+            continue
+
+        start = seen.get(cid, {}).get("start") or ((_iso_ms(c.get("ts")) or 0) / 1000.0)
+        out.append({
+            "id": cid, "kind": kind, "state": state,
+            "start": float(start or 0), "end": end, "pid": pid,
+            "run": c.get("run") or "", "repo": c.get("repo") or "",
+            "brief": c.get("brief") or "지시서.md",
+            "prompt": c.get("prompt") or "", "model": c.get("model") or "",
+            "bg": bool(c.get("bg")), "children": children,
+        })
+
+    # 훅 기록에 없는 자손 CLI(스크립트 속)도 카드로 — relay 자손은 relay 카드의 「지금 담당」이다
+    for p in cli_procs:
+        pid = p["pid"]
+        if pid in matched or under_any_relay(p):
+            continue
+        kind = cli_kind_of_proc(p)
+        out.append({
+            "id": "pid:%d" % pid, "kind": kind, "state": "working",
+            "start": p.get("start", 0), "end": None, "pid": pid,
+            "run": "", "repo": "", "brief": "",
+            "prompt": _cli_prompt(kind, p.get("args")), "model": _cli_model(p.get("args")),
+            "bg": False, "children": [],
+        })
+
+    seen = {k: v for k, v in list(seen.items())[-20:]}
+    ended_at = {k: v for k, v in ended_at.items() if k in seen}
+    save_state(cpath, {"seen": seen, "ended": ended_at})
+    out.sort(key=lambda x: (x.get("start") or 0, x.get("pid") or 0))
+    return out
 
 
 # ── 세션 찾기 ─────────────────────────────────────────────
@@ -529,19 +791,31 @@ def list_sessions():
     if os.environ.get("WWI_SKIP_LIVE_AGENTS") == "1":
         out.sort(key=lambda s: -(s["updated"] or 0))
         return out
-    for c in codex_procs():
+    # Claude 세션이 띄운 CLI 는 독립 세션 행으로 넣지 않는다 — 그 세션 줄에 붙는다
+    claude_pids = set()
+    for s in out:
+        try:
+            claude_pids.add(int(s.get("pid")))
+        except (TypeError, ValueError):
+            pass
+    table = proc_table()
+    for c in codex_procs(table):
+        if under_claude(table, c.get("pid"), claude_pids):
+            continue
         out.append({"session": "codex:" + os.path.basename(c["rollout"]), "name": "", "named": False,
                     "status": "", "cwd": c.get("cwd") or "", "terminal": c["terminal"], "agent": "codex",
                     "updated": os.path.getmtime(c["rollout"]), "transcript": c["rollout"]})
-    for a in antigravity_procs():
+    for a in antigravity_procs(table):
+        if under_claude(table, a.get("pid"), claude_pids):
+            continue
         out.append({"session": "agy:" + a["conv_id"], "name": a.get("name") or "", "named": False,
                     "status": a.get("status") or "", "cwd": a.get("cwd") or "", "terminal": a["terminal"],
                     "agent": "antigravity", "updated": a["updated"], "transcript": a["transcript"]})
-    for o in opencode_sessions():
+    for o in opencode_sessions(table=table, claude_pids=claude_pids):
         out.append({"session": "opencode:" + o["id"], "name": o.get("title") or "", "named": bool(o.get("title")),
                     "status": o.get("status") or "", "cwd": o.get("cwd") or "", "terminal": o.get("terminal"),
                     "agent": "opencode", "updated": o["updated"], "transcript": o["db"]})
-    for cp in copilot_sessions():
+    for cp in copilot_sessions(table):
         out.append({"session": "copilot:" + cp["id"], "name": cp.get("name") or "", "named": False,
                     "status": cp.get("status") or "", "cwd": cp.get("cwd") or "", "terminal": cp.get("terminal"),
                     "agent": "copilot", "updated": cp["updated"], "transcript": cp["events"],
@@ -1413,18 +1687,14 @@ def overlay_live(m, live, hook_state=None):
 CODEX_DIR = os.path.join(HOME, ".codex", "sessions")
 
 
-def codex_procs():
+def codex_procs(table=None):
     """떠 있는 codex 프로세스와 그 기록 파일(열어 둔 rollout)."""
     out = []
-    try:
-        ps = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=3).stdout
-    except Exception:
-        return out
-    for line in ps.splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) != 2 or os.path.basename(parts[1]) != "codex":
+    table = proc_table() if table is None else table
+    for p in (table or {}).values():
+        if p.get("comm") != "codex":
             continue
-        pid = parts[0]
+        pid = str(p["pid"])
         roll = None
         try:
             lf = subprocess.run(["lsof", "-p", pid, "-Fn"], capture_output=True, text=True, timeout=3).stdout
@@ -1719,19 +1989,13 @@ def agy_transcript_of(conv_id):
     return None
 
 
-def antigravity_procs():
+def antigravity_procs(table=None):
     """떠 있는 agy / antigravity 프로세스와 열어 둔 대화 기록(transcript.jsonl)을 찾는다."""
     out = []
     seen_conv = set()
-    try:
-        ps = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=3).stdout
-    except Exception:
-        return out
-    for line in ps.splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) != 2:
-            continue
-        pid, comm = parts[0], os.path.basename(parts[1])
+    table = proc_table() if table is None else table
+    for p in (table or {}).values():
+        pid, comm = str(p["pid"]), os.path.basename(p.get("comm") or "")
         if comm not in ("agy", "antigravity-cli", "antigravity"):
             continue
         cwd, files = _lsof_info(pid)
@@ -1918,22 +2182,21 @@ def _open_ro_sqlite(db_path):
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
 
 
-def opencode_sessions(db_path=None):
+def opencode_sessions(db_path=None, table=None, claude_pids=None):
     """OpenCode DB(session_v2)와 떠 있는 opencode TUI 프로세스를 연결해 세션 목록을 만든다."""
     dbp = db_path or OPENCODE_DB
     if not os.path.exists(dbp):
         return []
-    # 떠 있는 대화형 opencode 프로세스(serve 데몬 제외)의 cwd ↔ herdr 칸
+    # 떠 있는 대화형 opencode 프로세스(serve 데몬 제외 · Claude 세션 아래 제외)의 cwd ↔ herdr 칸
     term_by_cwd = {}
+    table = proc_table() if table is None else table
     try:
-        ps = subprocess.run(["ps", "-axo", "pid=,comm=,args="], capture_output=True, text=True, timeout=3).stdout
-        for line in ps.splitlines():
-            parts = line.strip().split(None, 2)
-            if len(parts) < 2:
+        for p in (table or {}).values():
+            pid, comm = str(p["pid"]), os.path.basename(p.get("comm") or "")
+            args = p.get("args") or ""
+            if comm != "opencode" or re.search(r"(?:^|\s)serve(?:\s|$)", args):
                 continue
-            pid, comm = parts[0], os.path.basename(parts[1])
-            args = parts[2] if len(parts) > 2 else ""
-            if comm != "opencode" or " serve" in args:
+            if claude_pids and under_claude(table, p["pid"], claude_pids):
                 continue
             term = terminal_of(pid)
             cwd, _ = _lsof_info(pid)
@@ -1957,6 +2220,9 @@ def opencode_sessions(db_path=None):
 
     used_terms = set()
     for sid, directory, title, t_upd, t_busy, t_idle in rows:
+        # relay 가 띄운 OpenCode 세션(제목 `relay …`)은 늘 독립 세션 행에서 뺀다
+        if str(title or "").startswith("relay "):
+            continue
         upd_sec = (t_upd or 0) / 1000.0 if (t_upd or 0) > 1e12 else float(t_upd or 0)
         busy = (t_busy or 0) > (t_idle or 0)
         term = None
@@ -2146,9 +2412,10 @@ def copilot_events_of(sid):
     return p if os.path.exists(p) else None
 
 
-def copilot_sessions():
+def copilot_sessions(table=None):
     """떠 있는 copilot CLI 프로세스와 ~/.copilot/open-sessions-state.json 에서 세션을 찾는다."""
-    if not os.path.isdir(COPILOT_SESSIONS):
+    sess_dir = os.path.join(COPILOT_DIR, "session-state")
+    if not os.path.isdir(sess_dir):
         return []
     open_state = {}
     ost_path = os.path.join(COPILOT_DIR, "open-sessions-state.json")
@@ -2159,14 +2426,11 @@ def copilot_sessions():
             open_state = {}
 
     term_by_sid, term_by_cwd = {}, {}
+    table = proc_table() if table is None else table
     try:
-        ps = subprocess.run(["ps", "-axo", "pid=,comm=,args="], capture_output=True, text=True, timeout=3).stdout
-        for line in ps.splitlines():
-            parts = line.strip().split(None, 2)
-            if len(parts) < 2:
-                continue
-            pid, comm = parts[0], os.path.basename(parts[1])
-            args = parts[2] if len(parts) > 2 else ""
+        for p in (table or {}).values():
+            pid, comm = str(p["pid"]), os.path.basename(p.get("comm") or "")
+            args = p.get("args") or ""
             if comm != "copilot" and "gh-copilot" not in args and "@github/copilot" not in args:
                 continue
             term = terminal_of(pid)
@@ -2186,10 +2450,10 @@ def copilot_sessions():
     out = []
     now_t = time.time()
     used_terms = set(v[1] for v in term_by_sid.values() if v[1])
-    for entry in os.listdir(COPILOT_SESSIONS):
+    for entry in os.listdir(sess_dir):
         if entry.startswith("."):
             continue
-        sdir = os.path.join(COPILOT_SESSIONS, entry)
+        sdir = os.path.join(sess_dir, entry)
         ev_path = os.path.join(sdir, "events.jsonl")
         if not os.path.isdir(sdir) or not os.path.exists(ev_path):
             continue

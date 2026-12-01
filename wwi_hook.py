@@ -9,6 +9,7 @@ Claude Code 동작을 막지 않는다.
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -132,6 +133,118 @@ def append_event(sid, ev):
         f.write(line)
 
 
+CLI_NAMES = {"relay": "relay", "agy": "agy", "opencode": "OpenCode", "codex": "Codex"}
+PY = re.compile(r"^python[0-9.]*$")
+
+
+def _segments(cmd):
+    """명령을 && · || · ; · | · 줄바꿈으로 나눈다(따옴표 안 글자는 나누지 않는다 — shlex)."""
+    segs = []
+    for line in str(cmd or "").splitlines():
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            toks = list(lex)
+        except ValueError:
+            toks = line.split()
+        cur = []
+        for tok in toks:
+            if tok in ("&&", "||", ";", "|", "&"):
+                if cur:
+                    segs.append(cur)
+                cur = []
+            else:
+                cur.append(tok)
+        if cur:
+            segs.append(cur)
+    return segs
+
+
+def _arg_value(args, names):
+    for i, a in enumerate(args[:-1]):
+        if a in names:
+            return args[i + 1]
+    for a in args:
+        for n in names:
+            if a.startswith(n + "="):
+                return a[len(n) + 1:]
+    return ""
+
+
+def _positionals(args, value_flags):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in value_flags:
+            i += 2
+            continue
+        if a.startswith("-") and a != "-":
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _exec_of(tokens):
+    """조각 앞의 cd … · VAR=값 · nohup · env · timeout N 을 건너뛰고 맨 앞 실행 파일부터 돌려준다."""
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+        elif tok in ("nohup", "env", "sudo"):
+            i += 1
+        elif tok in ("cd", "timeout"):
+            i += 2
+        else:
+            break
+    return tokens[i:]
+
+
+def cli_of_command(cmd):
+    """Bash 명령 글자에서 세션이 띄운 CLI(relay · agy · OpenCode · Codex) 실행을 알아본다.
+    첫 CLI 조각 하나만 돌려주고, 단순히 이름이 나오는 명령(grep · cat · echo · --version · serve)은 무시한다."""
+    for seg in _segments(cmd):
+        args = _exec_of(seg)
+        if not args:
+            continue
+        exe = os.path.basename(args[0])
+        rest = args[1:]
+        if PY.match(exe):
+            if not any(os.path.basename(a) == "relay.py" for a in rest):
+                continue
+            return {
+                "kind": "relay",
+                "run": os.path.expanduser(_arg_value(rest, ("--run",))),
+                "repo": _arg_value(rest, ("--repo",)),
+                "brief": _arg_value(rest, ("--brief",)) or "지시서.md",
+                "prompt": "", "model": "",
+            }
+        if exe == "agy":
+            if "-p" not in rest and "--prompt" not in rest:
+                continue
+            prompt = _arg_value(rest, ("-p", "--prompt"))
+            return {"kind": "agy", "prompt": short(prompt, 160), "model": _arg_value(rest, ("-m", "--model")),
+                    "run": "", "repo": "", "brief": ""}
+        if exe == "opencode":
+            if "run" not in rest:
+                continue
+            vals = _positionals(rest, ("-m", "--model"))
+            vals = [v for v in vals if v != "run"]
+            return {"kind": "opencode", "prompt": short(vals[-1] if vals else "", 160),
+                    "model": _arg_value(rest, ("-m", "--model")), "run": "", "repo": "", "brief": ""}
+        if exe == "codex":
+            vals = _positionals(rest, ("-m", "--model"))
+            if vals and vals[0] == "exec":
+                vals = vals[1:]
+            if not vals:
+                continue
+            return {"kind": "codex", "prompt": short(vals[-1], 160),
+                    "model": _arg_value(rest, ("-m", "--model")), "run": "", "repo": "", "brief": ""}
+    return None
+
+
 def summarize_tool_input(tool, inp):
     """도구 입력에서 지도에 필요한 최소 정보만 뽑는다(파일 내용 · 비밀 값은 적지 않는다)."""
     if not isinstance(inp, dict):
@@ -181,6 +294,12 @@ def summarize_tool_input(tool, inp):
         first_cmd = re.sub(r"\s+", " ", c.strip().splitlines()[0] if c.strip() else "")
         tokens = [tok for tok in first_cmd.split("&&")[0].split("|")[0].split() if "=" not in tok]
         info["brief"] = short(" ".join(tokens[:4]), 60)
+        # 세션이 뒤에서 돌리는 CLI — 프로세스를 보지 않고 명령 글자만으로 알아본다
+        cli = cli_of_command(c)
+        if cli:
+            cli["bg"] = bool(inp.get("run_in_background"))
+            info["cli"] = cli
+            info["act"] = f'{CLI_NAMES.get(cli["kind"], cli["kind"])} 에 맡기는 중'
         return info
     if tool in ("Read", "Grep", "Glob"):
         return {"act": "코드 읽는 중"}

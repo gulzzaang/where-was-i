@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -355,6 +356,57 @@ class HookIntegrationTests(unittest.TestCase):
         card = mp["phases"][0]["cards"][0]
         self.assertEqual(card["helpers"][0]["name"], "서브에이전트")
         self.assertEqual(mp["direct"]["ev"]["now"], "서브에이전트 부르는 중")
+
+    def test_session_start_spawns_update_without_waiting(self):
+        """auto-update 가 켜져 있어도 SessionStart 훅은 update 를 기다리지 않고 2초 안에 끝난다."""
+        cache = self.home / ".cache" / "where-was-i"
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "auto-update.on").write_text("1", encoding="utf-8")
+
+        marker = Path(self.tmp) / "spawned.txt"
+        fake_setup = Path(self.tmp) / "fake_setup.py"
+        fake_setup.write_text(
+            "import os, pathlib, sys, time\n"
+            f"pathlib.Path({str(marker)!r}).write_text(f'{{os.getpid()}}\\n' + ' '.join(sys.argv[1:]), encoding='utf-8')\n"
+            "time.sleep(5)\n",
+            encoding="utf-8",
+        )
+
+        def _cleanup_child():
+            if not marker.exists():
+                return
+            try:
+                pid = int(marker.read_text(encoding="utf-8").splitlines()[0])
+                os.kill(pid, signal.SIGTERM)
+            except Exception:
+                pass
+
+        self.addCleanup(_cleanup_child)
+
+        t0 = time.monotonic()
+        res = self.run_hook(
+            {
+                "session_id": "sess-auto-update",
+                "hook_event_name": "SessionStart",
+                "cwd": "/tmp/work",
+                "transcript_path": str(self.home / "tr.jsonl"),
+            },
+            extra_env={"WWI_SETUP_SCRIPT": str(fake_setup)},
+        )
+        elapsed = time.monotonic() - t0
+
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
+        self.assertLess(elapsed, 2.0, msg=f"SessionStart took {elapsed:.2f}s")
+        self.assertTrue((cache / "update.stamp").exists(), msg="update.stamp was not created")
+
+        deadline = time.monotonic() + 1.5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), msg="background update script was not spawned")
+        lines = marker.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[1] if len(lines) > 1 else "", "update --quiet")
 
 
 if __name__ == "__main__":

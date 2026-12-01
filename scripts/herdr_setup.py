@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""where was i — herdr 패널 · 세션 보드 · Claude Code 훅 설치 · 지우기.
+"""where was i — herdr 패널 · 합친 Agents 목록 · Claude Code 훅 설치 · 지우기.
 
-  python3 scripts/herdr_setup.py install    패널 · 보드 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
+  python3 scripts/herdr_setup.py install    패널 · 목록 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
   python3 scripts/herdr_setup.py update     새로 받고(git pull) 바뀐 mod 파일만 다시 복사 — 고치던 작업본은 건너뜀
   python3 scripts/herdr_setup.py auto-update on|off|status   세션을 열 때 한 시간에 한 번 update 할지
-  python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 보드 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
+  python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 목록 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
 
 정해 둔 설치 자리: ~/.where-was-i (git clone https://github.com/gulzzaang/where-was-i.git ~/.where-was-i)
+
+진행 지도 화면 사이드바의 Agents 목록 맨 위에 기다리는 중 · 작업 중(보드 표기) — 아래는 herdr 기본 목록 그대로.
+herdr 기본 Agents 가 바뀌면 install · update 가 알려 준다.
 
 단축키
   ⌘⇧I  오른쪽 패널 숨김 · 보임 (숨기면 기록을 읽지 않는다)
   ⌘⌥I  아예 켜기 · 끄기 (기본 화면 main ↔ 진행 지도 화면 main-progress)
   ⌘⌥W  가장 오래 기다린 칸으로 (진행 지도 화면)
-  ⌘⌥B  세션 보드 숨김 · 보임 (진행 지도 화면)
 """
-import copy, json, os, shutil, subprocess, sys, time
+import hashlib, json, os, shutil, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 APP = os.path.join(HOME, ".config", "herdr-app")
@@ -25,8 +27,11 @@ HOOK_SCRIPT = os.path.join(REPO, "wwi_hook.py")
 HOOK_MARKER = "wwi_hook.py"
 MOD_SRC = os.path.join(REPO, "herdr-mod", "where-was-i")
 MOD_DST = os.path.join(APP, "mods", "where-was-i")
-BOARD_SRC = os.path.join(REPO, "herdr-mod", "where-was-i-board")
-BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")
+AGENTS_SRC = os.path.join(REPO, "herdr-mod", "where-was-i-agents")
+AGENTS_DST = os.path.join(APP, "mods", "where-was-i-agents")
+AGENTS_BASE = os.path.join(AGENTS_SRC, "BASE.sha256")
+HERDR_AGENTS_JS = os.path.join(APP, "mods", "agents", "main.js")
+BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")  # 예전 판 설치를 걷기 위해서만 남긴다
 LAYOUT = os.path.join(APP, "layouts", "main-progress.json")
 KEYS = os.path.join(APP, "keys.json")
 CACHE = os.path.join(HOME, ".cache", "where-was-i")
@@ -37,10 +42,12 @@ UPDATE_WARN = os.path.join(CACHE, "update.warn")
 OURS = [("global", "cmd-shift-i", "layout.toggle:where-was-i"),
         ("layout:main", "cmd-alt-i", "layout.switch:main-progress"),
         ("layout:main-progress", "cmd-alt-i", "layout.switch:main"),
-        ("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),
-        ("layout:main-progress", "cmd-alt-b", "layout.toggle:board")]
+        ("layout:main-progress", "cmd-alt-w", "where-was-i-agents.next")]
 # 예전 판이 넣었다가 뺀 단축키 — 값이 그대로면 install · update · uninstall 이 걷는다
-OLD_KEYS = [("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide")]  # 넓은 보드(12-01 뺌)
+OLD_KEYS = [("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),  # 보드의 ⌘⌥W(12-01 저녁 뺌)
+            ("layout:main-progress", "cmd-alt-b", "layout.toggle:board"),  # 보드 숨김 · 보임(12-01 저녁 뺌)
+            ("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide")]  # 넓은 보드(12-01 뺌)
+BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — where-was-i-agents 를 다시 맞춰야 함"
 
 
 def _drop_old_keys(k):
@@ -67,7 +74,6 @@ HOOK_SPECS = [
 ]
 BLOCK = {"id": "where-was-i", "type": "block", "size": {"px": 400}, "min": 300, "max": 800, "resizable": True,
          "background": "chrome", "radius": 10, "border": {"width": 1, "color": "border"}, "content": {"mod": "where-was-i"}}
-BOARD_BLOCK = {"id": "board", "type": "block", "content": {"mod": "where-was-i-board"}, "size": {"weight": 1.4}, "min": 90}
 
 
 def app(*args):
@@ -91,18 +97,6 @@ def parent_of(n, i):
             if isinstance(c, dict) and c.get("id") == i:
                 return n
             r = parent_of(c, i)
-            if r:
-                return r
-    return None
-
-
-def _parent_of_node(n, node):
-    """children 안에 node(같은 객체)가 있는 부모. 블록에 id 가 없어도 찾는다."""
-    if isinstance(n, dict):
-        for c in n.get("children") or []:
-            if c is node:
-                return n
-            r = _parent_of_node(c, node)
             if r:
                 return r
     return None
@@ -142,25 +136,55 @@ def copy_mod(src, dst, pmap_path):
     return changed
 
 
-def add_board_block(layout):
-    """사이드바의 herdr 기본 Agents 목록 바로 앞에 보드 블록을 넣는다.
+def use_merged_agents(layout):
+    """사이드바의 herdr 기본 Agents 블록을 합친 목록(where-was-i-agents)으로 바꾸고 예전 보드 블록은 부모에서 뺀다.
 
-    "added" | "exists" | "no-host" — 자리(agents 블록)가 없으면 레이아웃을 건드리지 않는다.
+    "changed" | "exists" | "no-host" — agents 블록도 where-was-i-agents 블록도 없으면 레이아웃을 건드리지 않는다.
     """
-    if find(layout, "board") or _find_block(layout, "where-was-i-board"):
-        return "exists"
+    changed = False
+
+    def strip_board_blocks(n):
+        nonlocal changed
+        if not isinstance(n, dict):
+            return
+        children = n.get("children")
+        if isinstance(children, list):
+            kept = []
+            for c in children:
+                if isinstance(c, dict) and (c.get("content") or {}).get("mod") == "where-was-i-board":
+                    changed = True
+                    continue
+                kept.append(c)
+            if len(kept) != len(children):
+                n["children"] = kept
+            for c in kept:
+                strip_board_blocks(c)
+
+    strip_board_blocks(layout)
     host = _find_block(layout, "agents")
-    if not host:
-        return "no-host"
-    parent = _parent_of_node(layout, host)
-    children = parent.get("children") if isinstance(parent, dict) else None
-    if not isinstance(children, list):
-        return "no-host"
-    idx = next((i for i, c in enumerate(children) if c is host), None)
-    if idx is None:
-        return "no-host"
-    children.insert(idx, copy.deepcopy(BOARD_BLOCK))
-    return "added"
+    if host:
+        host["content"] = {"mod": "where-was-i-agents"}
+        host["size"] = {"weight": 1.6}
+        changed = True
+    if changed:
+        return "changed"
+    if _find_block(layout, "where-was-i-agents"):
+        return "exists"
+    return "no-host"
+
+
+def agents_base_changed(base_path=AGENTS_BASE, herdr_js=HERDR_AGENTS_JS):
+    """설치된 herdr 기본 Agents(main.js)가 복사해 둔 원본 해시(BASE.sha256)와 다르면 True. 둘 중 하나라도 없으면 False."""
+    try:
+        with open(base_path, encoding="utf-8") as f:
+            base = (f.readline() or "").strip()
+        with open(herdr_js, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return False
+    if not base:
+        return False
+    return digest != base
 
 
 def to_trash(path):
@@ -295,8 +319,10 @@ def install():
     pmap_path = os.path.join(REPO, "pmap.py")
     copy_mod(MOD_SRC, MOD_DST, pmap_path)
     print("패널 복사:", MOD_DST, "(기록 읽기:", pmap_path + ")")
-    copy_mod(BOARD_SRC, BOARD_DST, pmap_path)
-    print("보드 복사:", BOARD_DST)
+    copy_mod(AGENTS_SRC, AGENTS_DST, pmap_path)
+    print("목록 복사:", AGENTS_DST)
+    if to_trash(BOARD_DST):
+        print("예전 보드 폴더 휴지통으로:", BOARD_DST)
     if not os.path.exists(LAYOUT):
         app("do", "layout.clone", "--name", "main", "--as", "main-progress")
         for _ in range(30):
@@ -317,11 +343,11 @@ def install():
             sys.exit(1)
         host.setdefault("children", []).append(BLOCK)
         layout_changed = True
-    board_res = add_board_block(d)
-    if board_res == "added":
+    board_res = use_merged_agents(d)
+    if board_res == "changed":
         layout_changed = True
     elif board_res == "no-host":
-        print("보드 자리를 못 찾아 건너뜀 — 사이드바의 Agents 목록 블록이 없는 herdr 판")
+        print("Agents 목록 자리를 못 찾아 건너뜀")
     if layout_changed:
         atomic_json_dump(LAYOUT, d, indent=1)
     print("레이아웃:", LAYOUT)
@@ -330,23 +356,25 @@ def install():
         with open(KEYS, encoding="utf-8") as f:
             k = json.load(f)
     shutil.copy(KEYS, KEYS + ".bak-where-was-i") if os.path.exists(KEYS) else None
+    _drop_old_keys(k)
     for sec, key, act in OURS:
         cur = k.setdefault(sec, {}).get(key)
         if cur and cur != act:
             print(f"단축키 {key}({sec}) 는 이미 「{cur}」라 건너뜀")
             continue
         k[sec][key] = act
-    _drop_old_keys(k)
     atomic_json_dump(KEYS, k, indent=2)
-    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⌥B 보드 숨김 · 보임")
+    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥W 가장 오래 기다린 칸으로")
     if os.path.isdir(CLAUDE_DIR) or shutil.which("claude"):
         if install_hooks():
             print("Claude 훅(토큰 0):", CLAUDE_SETTINGS, "(백업: .bak-where-was-i, 새로 여는 세션부터 적용)")
     # 설치 뒤 스스로 확인
     chk = app("check", MOD_DST)
     print("· 패널 검사:", "통과" if chk.returncode == 0 else "실패 — " + (chk.stdout + chk.stderr).strip()[-300:])
-    bchk = app("check", BOARD_DST)
-    print("· 보드 검사:", "통과" if bchk.returncode == 0 else "실패 — " + (bchk.stdout + bchk.stderr).strip()[-300:])
+    achk = app("check", AGENTS_DST)
+    print("· 목록 검사:", "통과" if achk.returncode == 0 else "실패 — " + (achk.stdout + achk.stderr).strip()[-300:])
+    if agents_base_changed():
+        print(BASE_CHANGED_MSG)
     hchk = subprocess.run([sys.executable, HOOK_SCRIPT, "--self-check"], capture_output=True, text=True, timeout=10)
     print("· 훅 검사:", "통과" if hchk.returncode == 0 and hchk.stdout.strip() == "ok" else "실패 — " + (hchk.stdout + hchk.stderr).strip()[-200:])
     try:
@@ -399,12 +427,12 @@ def _add_missing_keys():
     with open(KEYS, encoding="utf-8") as f:
         k = json.load(f)
     changed = False
+    changed = _drop_old_keys(k) or changed
     for sec, key, act in OURS:
         if k.get(sec, {}).get(key):
             continue
         k.setdefault(sec, {})[key] = act
         changed = True
-    changed = _drop_old_keys(k) or changed
     if changed:
         atomic_json_dump(KEYS, k, indent=2)
     return changed
@@ -429,20 +457,24 @@ def _run_update(repo, say):
 
     pmap_path = os.path.join(repo, "pmap.py")
     changed = copy_mod(os.path.join(repo, "herdr-mod", "where-was-i"), MOD_DST, pmap_path)
-    changed += copy_mod(os.path.join(repo, "herdr-mod", "where-was-i-board"), BOARD_DST, pmap_path)
+    changed += copy_mod(os.path.join(repo, "herdr-mod", "where-was-i-agents"), AGENTS_DST, pmap_path)
     say("바뀐 mod 파일: " + (", ".join(changed) if changed else "없음"))
+    if to_trash(BOARD_DST):
+        say("예전 보드 폴더 휴지통으로: " + BOARD_DST)
 
     if not os.path.exists(LAYOUT):
         install()
     else:
         with open(LAYOUT, encoding="utf-8") as f:
             d = json.load(f)
-        res = add_board_block(d)
-        if res == "added":
+        res = use_merged_agents(d)
+        if res == "changed":
             atomic_json_dump(LAYOUT, d, indent=1)
         elif res == "no-host":
-            say("보드 자리를 못 찾아 건너뜀 — 사이드바의 Agents 목록 블록이 없는 herdr 판")
+            say("Agents 목록 자리를 못 찾아 건너뜀")
     _add_missing_keys()
+    if agents_base_changed():
+        say(BASE_CHANGED_MSG)
     if not _has_our_hooks() and (os.path.isdir(CLAUDE_DIR) or shutil.which("claude")):
         install_hooks()
         say("Claude 훅 넣음(토큰 0)")
@@ -542,7 +574,7 @@ def uninstall():
     removed = uninstall_hooks()
     if removed:
         print(f"Claude 훅 걷음({removed}개, 우리 것만, 백업: .bak-where-was-i-uninstall)")
-    for p in (MOD_DST, BOARD_DST, LAYOUT):
+    for p in (MOD_DST, AGENTS_DST, BOARD_DST, LAYOUT):
         t = to_trash(p)
         if t:
             print("휴지통으로:", p)

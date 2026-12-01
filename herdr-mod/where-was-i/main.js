@@ -41,8 +41,10 @@ const tabName = (term) => {
   const a = term && agents().find((x) => x.address === term);
   if (!a) return "";
   const title = String(a.title || "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
-  if (a.tab_name && !["Claude Code", "agy", "opencode", "copilot", "codex"].includes(a.tab_name)) return a.tab_name;
-  return title || a.tab_name || "";
+  // 자동 탭 번호(「8」)는 이름이 아니다 — 보드와 같은 규칙(12-01)
+  if (a.tab_name && !["Claude Code", "agy", "opencode", "copilot", "codex"].includes(a.tab_name) && !/^\d+$/.test(a.tab_name)) return a.tab_name;
+  const generic = (n) => !n || /^\d+$/.test(n) || ["Claude Code", "agy", "opencode", "copilot", "codex"].includes(n) || /^[~/]/.test(n);
+  return generic(title) ? "" : title;  // 비면 패널이 세션 이름(d.name)을 쓴다
 };
 
 // 상태 색: 끝 초록 · 일하는 중 파랑 · 나를 기다림 주황 · 남은 칸 회색 (Hide 와 같은 뜻)

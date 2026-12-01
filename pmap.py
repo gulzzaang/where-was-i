@@ -42,7 +42,8 @@ REVIEW = re.compile(r"(검토|review|리뷰)", re.I)
 FIX = re.compile(r"(고침|고치기|고쳐|반영|fix)", re.I)
 RESEARCH = re.compile(r"(조사|파악|설계|대조|Explore|찾기)", re.I)
 PLAN_DESC = re.compile(r"계획서")
-PLAN_PATH = re.compile(r"(plans?/|plan-|계획)[^/]*\.md$")
+# plans/ 아래 하위 폴더(docs/plans/<주제>/…)와 「…-plan.md」 이름도 계획서로 본다(12-01)
+PLAN_PATH = re.compile(r"(plans?/(?:[^/]+/)*|plan-|-plan(?=\.md$)|계획)[^/]*\.md$")
 ST_VERSION = 3  # 세션 캐시 꼴 판 — 바뀌면 처음부터 한 번 다시 읽는다
 
 
@@ -1272,7 +1273,9 @@ def bind_turns(m, live_working):
     """대화(지시)를 그때의 작업 카드에 묶는다.
     작업을 시작시킨 지시 → 그 카드, 세션이 직접 일한 지시 → 새 「세션이 직접 한 일」 카드,
     일 없이 묻고 답한 지시 → 그때 가장 최근에 시작된 카드(없으면 다음 카드)."""
-    phases, turns = m.get("phases") or [], m.get("turns") or []
+    # 서브에이전트가 없어 phases 가 비어 있어도 여기서 만든 「세션이 직접 한 일」 카드가 m 에 남게 한다(12-01)
+    phases = m["phases"] = m.get("phases") or []
+    turns = m.get("turns") or []
     for p in phases:
         for c in p["cards"]:
             c.setdefault("turns", [])

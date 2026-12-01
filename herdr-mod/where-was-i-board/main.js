@@ -75,8 +75,8 @@ export default class Board extends View {
 
   load(cx) {
     if (this.busy) return;
-    // 숨은 블록은 herdr 가 render 하지 않는다 — 마지막 render 가 30초 넘었으면 부르지 않는다
-    if (Date.now() - this.lastRender > 30000) return;
+    // 숨은 블록은 herdr 가 render 하지 않는다 — 마지막 render 가 45초 넘었으면 부르지 않는다(보이면 30초마다 다시 그린다)
+    if (Date.now() - this.lastRender > 45000) return;
     this.busy = true;
     cx.spawn(async (cx) => {
       try {

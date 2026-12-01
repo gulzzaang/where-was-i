@@ -20,10 +20,11 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 | 할 일 | 명령 |
 |---|---|
 | 설치 | `git clone https://github.com/gulzzaang/where-was-i.git ~/.where-was-i && python3 ~/.where-was-i/scripts/herdr_setup.py install` |
-| 업데이트 | `python3 ~/.where-was-i/scripts/herdr_setup.py update` (새로 받고 다시 설치) |
+| 업데이트 | `python3 ~/.where-was-i/scripts/herdr_setup.py update` (새로 받고 바뀐 것만 다시 깐다) |
+| 자동 업데이트 | `python3 ~/.where-was-i/scripts/herdr_setup.py auto-update on` · `off` · `status` (맥마다 켠다, 기본 꺼짐) |
 | 지우기 | `python3 ~/.where-was-i/scripts/herdr_setup.py uninstall` (저장소 폴더 `~/.where-was-i` 도 지우려면 그다음 휴지통으로) |
 
-설치하면 생기는 것: 저장소 `~/.where-was-i`, herdr 패널 `~/.config/herdr-app/mods/where-was-i`, 레이아웃 `~/.config/herdr-app/layouts/main-progress.json`, 단축키 3개(`~/.config/herdr-app/keys.json`, 바꾸기 전 `.bak-where-was-i` 백업), Claude Code 훅(`~/.claude/settings.json`, 바꾸기 전 `.bak-where-was-i` 백업, 버디 등 기존 훅은 건드리지 않음), 읽기 · 훅 기록 `~/.cache/where-was-i`.
+설치하면 생기는 것: 저장소 `~/.where-was-i`, herdr 패널 `~/.config/herdr-app/mods/where-was-i` · 세션 보드 `~/.config/herdr-app/mods/where-was-i-board`, 레이아웃 `~/.config/herdr-app/layouts/main-progress.json`(사이드바에 보드 블록), 단축키 6개(`~/.config/herdr-app/keys.json`, 바꾸기 전 `.bak-where-was-i` 백업), Claude Code 훅(`~/.claude/settings.json`, 바꾸기 전 `.bak-where-was-i` 백업, 버디 등 기존 훅은 건드리지 않음), 읽기 · 훅 기록 `~/.cache/where-was-i`.
 
 **알아 둘 것**
 - 이 맥 안의 기록 파일만 읽고 적는다. AI 를 부르지 않고(토큰 0), 바깥으로 보내는 것도 없다.
@@ -37,10 +38,20 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 
 - **⌘⇧I**: 오른쪽 패널 숨김 · 보임. 숨겨 두면 기록을 읽지 않는다.
 - **⌘⌥I**: 아예 켜기 · 끄기. 기본 화면(`main`)과 진행 지도 화면(`main-progress`)을 오간다.
+- **세션 보드**(진행 지도 화면 왼쪽 사이드바, 공간 목록과 기존 Agents 목록 사이): 모든 에이전트 칸을 「기다리는 중」(승인 · 답 대기, 끝나고 안 본 것) · 「작업 중」으로 묶어 오래된 것부터 보여 준다. 두 번째 줄은 다음 할 일 → 지금 하는 것 → 하던 일 → 마지막 말. 누르면 그 칸으로 간다(보기 · 이동만). 보드가 보일 때만 10초마다 `pmap.py board` 를 읽는다.
+  - **⌘⌥A**: 넓은 보드(가운데 창, 공간 이름 · 「나를 기다림」 표시). 다시 누르면 닫힌다.
+  - **⌘⌥W**: 가장 오래 기다린 칸으로 이동.
+  - **⌘⌥B**: 보드 블록만 숨김 · 보임.
 - 패널 오른쪽 위 「tNN 따라가는 중 ▾」: 다른 세션 고르기, 「지금 보는 패널 따라가기」로 돌아오기.
 - 「지나온 길」 칩으로 단계를 고르면 그 단계의 작업 카드가 최근 것부터 나온다. 카드를 누르면 단계별 시각 · 서브에이전트가 펼쳐진다.
 - 카드 아래 「대화 N개」를 누르면 그 작업에 묶인 대화(내 말 · 바로 앞 AI 물음 · 알아들은 것 · 한 일 · 끝에 한 말)가 최근 것부터 펼쳐진다. 지시 카드를 누르면 전체 글.
 - 머리의 「다음 · …」 줄: 세션이 세워 둔 남은 일 중 다음 차례. 「지나온 길」 끝의 「앞으로 N」 칩을 누르면(또는 `herdr-app do where-was-i.ahead`) 남은 일 목록이 나온다. 꼬리표 「할 일 목록에서」는 AI 가 적은 상태 그대로, 「계획서에서 · 끝남은 짐작」 · 「계획 모드에서 · 끝남은 짐작」은 서브에이전트 · 커밋 · 체크박스로 끝났는지 짐작한 것이다.
+
+## 업데이트
+
+- `update` 는 저장소를 `git pull --ff-only` 로 받고, 바뀐 mod 파일만 다시 복사한다. 레이아웃 · 단축키 · Claude 훅은 없을 때만 넣는다(직접 바꾼 것을 덮지 않음).
+- 작업본에 커밋 안 한 변경이 있거나 지금 브랜치가 원격보다 앞서 있으면 받지 않고 건너뛴다(고치던 것을 덮지 않음). 따라가는 브랜치는 작업본의 지금 브랜치다.
+- `auto-update on` 이면 Claude Code 세션을 열 때(훅) 한 시간에 한 번까지 뒤에서 `update` 를 돈다. 결과는 `~/.cache/where-was-i/update.log`. 받기가 실패하면 패널 아래 줄에 「자동 업데이트 실패 · …」가 다음 성공 때까지 보인다.
 
 ## 세션을 넘어 지난 기록 보기 (토큰 0)
 
@@ -66,6 +77,7 @@ Claude Code 대화 기록에서 지시마다 「내 말 · 바로 앞 AI 질문 
 - `ahead.py`: 남은 일(할 일 목록 · 계획서 · 계획 모드 · Codex update_plan)을 뽑고 고르는 순수 함수.
 - `history.py`: 세션을 넘은 지난 기록 — 되풀이 지적(`nags`) · 일지(`journal`) · 지난 세션 찾기(`find`).
 - `herdr-mod/where-was-i/`: herdr 패널(gpui-kit JS).
+- `herdr-mod/where-was-i-board/`: 세션 보드(사이드바 · 넓게 보기). `pmap.py board` 로 칸마다 「다음」 한 줄을 읽는다.
 - `scripts/herdr_setup.py`: 설치 · 업데이트 · 지우기.
 
 ## 자원(2026-11-20 측정)

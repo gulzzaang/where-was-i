@@ -574,6 +574,240 @@ def relay_ended(run):
     return any(RELAY_END_LINE.match(line.strip()) for line in relay_lines(run))
 
 
+RELAY_STAGES = ["테스트 0", "테스트 먼저", "구현", "테스트", "리뷰", "반영"]
+
+
+def _relay_stage_of(rest):
+    r = str(rest or "").strip()
+    if r.startswith("테스트 0"):
+        return "테스트 0"
+    if r.startswith("테스트 먼저"):
+        return "테스트 먼저"
+    if r.startswith("화면 확인"):
+        return "화면 확인"
+    if r.startswith("리뷰") or re.search(r"(?:^|\s)리뷰\s*\d", r):
+        return "리뷰"
+    if r.startswith("반영") or re.search(r"(?:^|\s)반영\s*\d", r):
+        return "반영"
+    if r.startswith("구현") or re.search(r"(?:^|\s)구현(?:\s|끝|을|$)", r):
+        return "구현"
+    if re.match(r"^테스트\s*\d", r) or re.search(r"(?:^|\s)테스트\s*\d", r):
+        return "테스트"
+    return ""
+
+
+def _relay_result(run):
+    """결과.md 에서 마지막 테스트 통과/실패와 리뷰 지적 수를 한 줄로."""
+    try:
+        with open(os.path.join(os.path.expanduser(str(run or "")), "결과.md"), encoding="utf-8",
+                  errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return ""
+    section, test_line, review_line = "", "", ""
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            section = s[3:].strip()
+            continue
+        if not s.startswith("-"):
+            continue
+        if section.startswith("테스트") and ("통과" in s or "실패" in s):
+            test_line = s
+        elif section.startswith("리뷰") and "지적" in s:
+            review_line = s
+    parts = []
+    if test_line:
+        parts.append("테스트 통과" if "통과" in test_line else "테스트 실패")
+    if review_line:
+        parts.append("리뷰 지적 없음" if "지적 없음" in review_line else "리뷰 지적 있음")
+    return " · ".join(parts)
+
+
+def relay_status(run, brief="지시서.md"):
+    """relay 지시 폴더의 지시서 · 진행.md · 결과.md 를 읽어 제목 · 단계 칸 · 지금 · 끝남 · 결과 한 줄을 만든다."""
+    run = os.path.expanduser(str(run or ""))
+    title = ""
+    try:
+        with open(os.path.join(run, brief), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("# "):
+                    title = line[2:].strip()
+                    break
+    except OSError:
+        pass
+    if not title:
+        title = os.path.basename(run.rstrip("/")) or run
+
+    lines = relay_lines(run)
+    has_ui = any("화면 확인" in line for line in lines)
+    stages = RELAY_STAGES + (["화면 확인"] if has_ui else [])
+    ended, seen, last = False, set(), ""
+    for line in lines:
+        s = line.strip()
+        if RELAY_END_LINE.match(s):
+            ended = True
+            continue
+        m = re.match(r"^-\s*\d{2}:\d{2}:\d{2}\s*(.*)$", s)
+        if not m:
+            continue
+        st = _relay_stage_of(m.group(1))
+        if st in stages:
+            seen.add(st)
+            last = st
+
+    cells = []
+    for st in stages:
+        if ended:
+            state = "done"
+        elif st == last:
+            state = "working"
+        elif st in seen:
+            state = "done"
+        else:
+            state = "todo"
+        cells.append([st, state])
+    return {
+        "title": title, "cells": cells, "now": ("" if ended else last),
+        "ended": ended, "result": (_relay_result(run) if ended else ""),
+    }
+
+
+CLI_LABELS = {"relay": "relay", "agy": "agy", "opencode": "OpenCode", "codex": "Codex"}
+CLI_HELPER_KINDS = {"relay": "Relay", "agy": "Antigravity", "opencode": "OpenCode", "codex": "Codex"}
+
+
+def cli_label(c, now_text):
+    """왼쪽 목록 둘째 줄 · 카드의 「<상대> 에 맡김 · <지금>」."""
+    name = CLI_LABELS.get(c.get("kind"), c.get("kind") or "")
+    text = now_text or short(c.get("prompt") or "", 40) or "일하는 중"
+    return f"{name} 에 맡김 · {text}"
+
+
+def _epoch_iso(ep):
+    try:
+        return datetime.fromtimestamp(float(ep), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def _epoch_hm(ep):
+    try:
+        return datetime.fromtimestamp(float(ep), KST).strftime("%H:%M")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def _agy_watch_path():
+    return os.environ.get("WWI_AGY_WATCH") or os.path.join(CLAUDE, "tools", "agy-watch", "agy_watch.py")
+
+
+def _watch_py_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.py")
+
+
+def _direct_cli_state(c, table=None):
+    """직접 부른 CLI 의 지금 · 모델 · 한 일 · 마지막 말 · 탭 보기 인자(기존 읽기 코드 재사용)."""
+    kind = c.get("kind")
+    pid = c.get("pid")
+    alive = c.get("state") == "working"
+    got = {"now": "", "model": "", "cells": [], "done_text": "", "watch": None, "label": CLI_LABELS.get(kind, "")}
+    try:
+        if kind == "agy":
+            conv = next((a for a in antigravity_procs(table) if pid and str(a.get("pid")) == str(pid)), None)
+            if not conv:
+                return got
+            mp = build_antigravity_map(conv.get("transcript"), alive)
+            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "agy", "--conv", conv["conv_id"]],
+                            "name": f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]}
+        elif kind == "codex":
+            cx = next((x for x in codex_procs(table) if pid and str(x.get("pid")) == str(pid)), None)
+            if not cx:
+                return got
+            mp = build_codex_map(cx["rollout"], alive)
+            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "codex", "--rollout", cx["rollout"]],
+                            "name": f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]}
+        elif kind == "opencode":
+            cwd = ""
+            if pid:
+                cwd, _ = _lsof_info(str(pid))
+            sessions = opencode_sessions(table=table)
+            pick = next((o for o in sessions if cwd and o.get("cwd") == cwd), None)
+            if not pick and sessions:
+                pick = sessions[0]
+            if not pick:
+                return got
+            mp = build_opencode_map(pick.get("db") or OPENCODE_DB, pick["id"], alive)
+            got["watch"] = {"argv": ["python3", _watch_py_path(), "--cli", "opencode", "--session", pick["id"],
+                                     "--db", pick.get("db") or OPENCODE_DB],
+                            "name": f'{got["label"]} · {short(c.get("prompt") or "", 30)}'[:40]}
+        else:
+            return got
+    except Exception:
+        return got
+    card = ((mp.get("phases") or [{}])[-1].get("cards") or [{}])[-1] if mp.get("phases") else {}
+    now = (mp.get("now") or [{}])[0].get("now") if mp.get("now") else ("끝" if not alive else "")
+    got.update(
+        now=now or "", model=card.get("helpers", [{}])[0].get("model", "") if card else "",
+        cells=card.get("cells") or [[now or "끝", "working" if alive else "done"]],
+        done_text=card.get("done_text") or mp.get("last_words") or "",
+    )
+    return got
+
+
+def cli_cards(clis, table=None):
+    """CLI 하나마다 패널 카드 하나. relay 는 단계 칸 · 결과 한 줄, 직접 CLI 는 그 CLI 기록을 쓴다."""
+    out = []
+    for c in clis or []:
+        kind = c.get("kind") or ""
+        state = c.get("state") or "working"
+        start_ts = _epoch_iso(c.get("start"))
+        time_text = f'{_epoch_hm(c.get("start"))} ~ {"" if state == "working" else _epoch_hm(c.get("end"))}'
+        watch = None
+        if kind == "relay":
+            st = relay_status(c.get("run") or "", c.get("brief") or "지시서.md")
+            now_text = (st["now"] + " 중") if st["now"] else ""
+            title = st["title"]
+            cells = st["cells"]
+            done_text = st["result"] if c.get("state") == "done" else ""
+            model = ""
+            ap = _agy_watch_path()
+            if os.path.exists(ap) and c.get("run"):
+                watch = {
+                    "argv": ["python3", ap, "--run", c.get("run"), "--repo", c.get("repo") or "",
+                             "--title", title],
+                    "name": ("relay · " + title)[:40],
+                }
+        else:
+            d = _direct_cli_state(c, table)
+            now_text = d.get("now") or ""
+            title = first_sentence(c.get("prompt") or "", 70) or f'{CLI_LABELS.get(kind, kind)} 작업'
+            cells = d.get("cells") or [[now_text or ("끝" if state == "done" else "일하는 중"), state]]
+            done_text = d.get("done_text") or ""
+            model = d.get("model") or ""
+            watch = d.get("watch") if os.path.exists(_watch_py_path()) else None
+        out.append({
+            "key": "cli:" + str(c.get("id") or ""),
+            "title": title,
+            "state": state,
+            "time": time_text,
+            "start_ts": start_ts,
+            "cells": cells,
+            "done_text": done_text,
+            "now_text": now_text,
+            "helpers": [{
+                "kind": CLI_HELPER_KINDS.get(kind, kind), "name": CLI_LABELS.get(kind, kind),
+                "model": model, "state": state,
+                "now": now_text or ("끝" if state == "done" else "일하는 중"),
+            }],
+            "cli": {
+                "kind": kind, "run": c.get("run") or "", "repo": c.get("repo") or "",
+                "pid": c.get("pid"), "bg": bool(c.get("bg")), "watch": watch,
+            },
+        })
+    return out
+
+
 def match_clis(sid, hook_clis, table, claude_pid, now):
     """훅이 적은 CLI 기록과 claude PID 아래 실제 프로세스를 짝지어 카드 자료를 만든다.
     짝을 한 번이라도 봤거나(캐시) 포그라운드 post_tool · relay 진행.md 가 있으면 증거로 친다."""
@@ -2669,6 +2903,49 @@ def _session_map(s, argv=None):
     helper_running = any(h for h in (m.get("now") or []) if h.get("name") != "세션이 직접")
     bind_turns(m, m.get("status") == "working" and not helper_running)
     m.pop("turns", None)
+
+    # 세션이 뒤에서 돌리는 CLI — 카드와 왼쪽 목록 둘째 줄. helper_running 에는 세지 않는다(「세션이 직접」 카드를 막지 않게).
+    clis = (hook_state or {}).get("clis") or []
+    table = None
+    if clis and s.get("pid"):
+        try:
+            claude_pid = int(s.get("pid"))
+        except (TypeError, ValueError):
+            claude_pid = None
+        if claude_pid:
+            table = proc_table()
+            live = match_clis(s["session"], clis, table, claude_pid, time.time())
+            if live:
+                cards = cli_cards(live, table)
+                phases = m.setdefault("phases", [])
+                if not phases:
+                    phases.append({"name": "지금", "start_ts": _epoch_iso(live[0].get("start")), "date": "",
+                                   "goal": "", "src": "", "total": 0, "done": 0, "state": "working", "cards": []})
+                ph = phases[-1]
+                bg_items = []
+                for card, c in zip(cards, live):
+                    ph["cards"].append(card)
+                    ph["total"] = ph.get("total", 0) + 1
+                    if card.get("state") == "done":
+                        ph["done"] = ph.get("done", 0) + 1
+                    if c.get("state") == "working":
+                        nt = card.get("now_text") or ""
+                        mins = int(max(0, time.time() - float(c.get("start") or 0)) // 60)
+                        m.setdefault("now", []).append({
+                            "name": CLI_LABELS.get(c.get("kind"), c.get("kind") or ""),
+                            "now": nt or "일하는 중", "mins": mins,
+                        })
+                        bg_items.append({"label": cli_label(c, nt),
+                                         "since": int(float(c.get("start") or 0) * 1000)})
+                ph["cards"].sort(key=lambda x: x.get("start_ts") or "")
+                if any(c.get("state") == "working" for c in ph["cards"]):
+                    ph["state"] = "working"
+                if bg_items:
+                    bg_items.sort(key=lambda x: x.get("since") or 0)
+                    m["bg_cli"] = bg_items
+                    if m.get("status") != "asking":
+                        m["status"] = "working"
+
     m.update(name=s.get("name") or "", named=s.get("named"), terminal=s.get("terminal"), cwd=s.get("cwd"))
     return m
 
@@ -2701,6 +2978,12 @@ def board_rows(sessions):
             row["doing"] = first_sentence(last.get("title") or "", 60) if last else ""
             row["said"] = first_sentence(m.get("last_words") or "", 60)
             row["since"] = status_since(read_hook_state(s.get("session")) or {})
+            bgc = m.get("bg_cli") or []
+            if bgc:
+                row["bg"] = {
+                    "label": (bgc[0].get("label") or "") + (f" 외 {len(bgc) - 1}" if len(bgc) > 1 else ""),
+                    "since": bgc[0].get("since") or 0,
+                }
         except Exception as e:  # 한 세션이 깨져도 보드는 나머지 칸을 그린다
             row["err"] = str(e)[:80]
         out[t] = row

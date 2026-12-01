@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""where was i — herdr 패널 · Claude Code 훅 설치 · 지우기.
+"""where was i — herdr 패널 · 세션 보드 · Claude Code 훅 설치 · 지우기.
 
-  python3 scripts/herdr_setup.py install    패널 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
-  python3 scripts/herdr_setup.py update     저장소를 새로 받고(git pull) 다시 설치
-  python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
+  python3 scripts/herdr_setup.py install    패널 · 보드 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
+  python3 scripts/herdr_setup.py update     새로 받고(git pull) 바뀐 mod 파일만 다시 복사 — 고치던 작업본은 건너뜀
+  python3 scripts/herdr_setup.py auto-update on|off|status   세션을 열 때 한 시간에 한 번 update 할지
+  python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 보드 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
 
 정해 둔 설치 자리: ~/.where-was-i (git clone https://github.com/gulzzaang/where-was-i.git ~/.where-was-i)
 
 단축키
   ⌘⇧I  오른쪽 패널 숨김 · 보임 (숨기면 기록을 읽지 않는다)
   ⌘⌥I  아예 켜기 · 끄기 (기본 화면 main ↔ 진행 지도 화면 main-progress)
+  ⌘⌥A  세션 보드 넓게 보기 (진행 지도 화면)
+  ⌘⌥W  가장 오래 기다린 칸으로 (진행 지도 화면)
+  ⌘⌥B  세션 보드 숨김 · 보임 (진행 지도 화면)
 """
-import json, os, shutil, subprocess, sys, time
+import copy, json, os, shutil, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 APP = os.path.join(HOME, ".config", "herdr-app")
@@ -22,12 +26,17 @@ HOOK_SCRIPT = os.path.join(REPO, "wwi_hook.py")
 HOOK_MARKER = "wwi_hook.py"
 MOD_SRC = os.path.join(REPO, "herdr-mod", "where-was-i")
 MOD_DST = os.path.join(APP, "mods", "where-was-i")
+BOARD_SRC = os.path.join(REPO, "herdr-mod", "where-was-i-board")
+BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")
 LAYOUT = os.path.join(APP, "layouts", "main-progress.json")
 KEYS = os.path.join(APP, "keys.json")
 CACHE = os.path.join(HOME, ".cache", "where-was-i")
 OURS = [("global", "cmd-shift-i", "layout.toggle:where-was-i"),
         ("layout:main", "cmd-alt-i", "layout.switch:main-progress"),
-        ("layout:main-progress", "cmd-alt-i", "layout.switch:main")]
+        ("layout:main-progress", "cmd-alt-i", "layout.switch:main"),
+        ("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide"),
+        ("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),
+        ("layout:main-progress", "cmd-alt-b", "layout.toggle:board")]
 # (이벤트 이름, matcher 또는 None, async 여부, timeout 초)
 HOOK_SPECS = [
     ("SessionStart", None, False, 3),
@@ -42,6 +51,7 @@ HOOK_SPECS = [
 ]
 BLOCK = {"id": "where-was-i", "type": "block", "size": {"px": 400}, "min": 300, "max": 800, "resizable": True,
          "background": "chrome", "radius": 10, "border": {"width": 1, "color": "border"}, "content": {"mod": "where-was-i"}}
+BOARD_BLOCK = {"id": "board", "type": "block", "content": {"mod": "where-was-i-board"}, "size": {"weight": 1.4}, "min": 90}
 
 
 def app(*args):
@@ -68,6 +78,58 @@ def parent_of(n, i):
             if r:
                 return r
     return None
+
+
+def _find_block(n, mod):
+    """content.mod 가 mod 인 블록을 찾는다."""
+    if isinstance(n, dict):
+        if (n.get("content") or {}).get("mod") == mod:
+            return n
+        for c in n.get("children") or []:
+            r = _find_block(c, mod)
+            if r:
+                return r
+    return None
+
+
+def copy_mod(src, dst, pmap_path):
+    """mod.json · main.js 를 설치 자리에 쓴다(경로 치환). 내용이 같은 파일은 다시 쓰지 않는다."""
+    os.makedirs(dst, exist_ok=True)
+    changed = []
+    for name, replace_pmap in (("mod.json", False), ("main.js", True)):
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            text = f.read()
+        if replace_pmap:
+            text = text.replace("__WWI_PMAP__", pmap_path)
+        path = os.path.join(dst, name)
+        old = None
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                old = f.read()
+        if old == text:
+            continue
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        changed.append(name)
+    return changed
+
+
+def add_board_block(layout):
+    """사이드바의 herdr 기본 Agents 목록 바로 앞에 보드 블록을 넣는다.
+
+    "added" | "exists" | "no-host" — 자리(agents 블록)가 없으면 레이아웃을 건드리지 않는다.
+    """
+    if find(layout, "board") or _find_block(layout, "where-was-i-board"):
+        return "exists"
+    host = _find_block(layout, "agents")
+    if not host:
+        return "no-host"
+    parent = parent_of(layout, host.get("id"))
+    children = parent.get("children") if isinstance(parent, dict) else None
+    if not isinstance(children, list) or host not in children:
+        return "no-host"
+    children.insert(children.index(host), copy.deepcopy(BOARD_BLOCK))
+    return "added"
 
 
 def to_trash(path):
@@ -199,11 +261,11 @@ def check():
 
 def install():
     check()
-    os.makedirs(MOD_DST, exist_ok=True)
-    shutil.copy(os.path.join(MOD_SRC, "mod.json"), os.path.join(MOD_DST, "mod.json"))
-    js = open(os.path.join(MOD_SRC, "main.js")).read().replace("__WWI_PMAP__", os.path.join(REPO, "pmap.py"))
-    open(os.path.join(MOD_DST, "main.js"), "w").write(js)
-    print("패널 복사:", MOD_DST, "(기록 읽기:", os.path.join(REPO, "pmap.py") + ")")
+    pmap_path = os.path.join(REPO, "pmap.py")
+    copy_mod(MOD_SRC, MOD_DST, pmap_path)
+    print("패널 복사:", MOD_DST, "(기록 읽기:", pmap_path + ")")
+    copy_mod(BOARD_SRC, BOARD_DST, pmap_path)
+    print("보드 복사:", BOARD_DST)
     if not os.path.exists(LAYOUT):
         app("do", "layout.clone", "--name", "main", "--as", "main-progress")
         for _ in range(30):
@@ -214,6 +276,7 @@ def install():
         print("✗ 레이아웃 main-progress 를 만들지 못함 — herdr 앱에서 레이아웃 main 이 있는지 보고 다시 설치해 주세요")
         sys.exit(1)
     d = json.load(open(LAYOUT))
+    layout_changed = False
     if not find(d, "where-was-i"):
         # 보통은 가운데 줄(work-body) 오른쪽. herdr 판이 달라 그 이름이 없으면 터미널 블록(main)이 든 줄 오른쪽.
         host = find(d, "work-body") or parent_of(d, "main")
@@ -221,6 +284,13 @@ def install():
             print("✗ 이 herdr 버전의 화면 배치에서 패널을 붙일 자리를 못 찾음 — 레이아웃 파일을 사람이 봐야 함:", LAYOUT)
             sys.exit(1)
         host.setdefault("children", []).append(BLOCK)
+        layout_changed = True
+    board_res = add_board_block(d)
+    if board_res == "added":
+        layout_changed = True
+    elif board_res == "no-host":
+        print("보드 자리를 못 찾아 건너뜀 — 사이드바의 Agents 목록 블록이 없는 herdr 판")
+    if layout_changed:
         json.dump(d, open(LAYOUT, "w"), ensure_ascii=False, indent=1)
     print("레이아웃:", LAYOUT)
     k = json.load(open(KEYS)) if os.path.exists(KEYS) else {}
@@ -232,13 +302,15 @@ def install():
             continue
         k[sec][key] = act
     json.dump(k, open(KEYS, "w"), ensure_ascii=False, indent=2)
-    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기")
+    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥A 보드 넓게, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⌥B 보드 숨김 · 보임")
     if os.path.isdir(CLAUDE_DIR) or shutil.which("claude"):
         if install_hooks():
             print("Claude 훅(토큰 0):", CLAUDE_SETTINGS, "(백업: .bak-where-was-i, 새로 여는 세션부터 적용)")
     # 설치 뒤 스스로 확인
     chk = app("check", MOD_DST)
     print("· 패널 검사:", "통과" if chk.returncode == 0 else "실패 — " + (chk.stdout + chk.stderr).strip()[-300:])
+    bchk = app("check", BOARD_DST)
+    print("· 보드 검사:", "통과" if bchk.returncode == 0 else "실패 — " + (bchk.stdout + bchk.stderr).strip()[-300:])
     hchk = subprocess.run([sys.executable, HOOK_SCRIPT, "--self-check"], capture_output=True, text=True, timeout=10)
     print("· 훅 검사:", "통과" if hchk.returncode == 0 and hchk.stdout.strip() == "ok" else "실패 — " + (hchk.stdout + hchk.stderr).strip()[-200:])
     try:
@@ -276,7 +348,7 @@ def uninstall():
     removed = uninstall_hooks()
     if removed:
         print(f"Claude 훅 걷음({removed}개, 우리 것만, 백업: .bak-where-was-i-uninstall)")
-    for p in (MOD_DST, LAYOUT):
+    for p in (MOD_DST, BOARD_DST, LAYOUT):
         t = to_trash(p)
         if t:
             print("휴지통으로:", p)

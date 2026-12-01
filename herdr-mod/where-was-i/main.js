@@ -3,11 +3,12 @@
 // 생김새는 Hide 의 미션 지도를 참고했다: 위 막대 · 요약 · 이어진 카드(끝 초록 체크, 일하는 중 파란 테두리와 도는 표시).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, focused, theme, home, checking, agents, nextCommand, layout } from "herdr";
+import { exec, focused, theme, home, checking, agents, nextCommand, layout, run, spaces } from "herdr";
 
 // 설치(scripts/herdr_setup.py install)가 아래 자리에 이 저장소의 pmap.py 경로를 적어 넣는다
 const SCRIPT_PATH = "__WWI_PMAP__";
 const SCRIPT = () => (SCRIPT_PATH.startsWith("__") ? `${home()}/Documents/where-was-i/pmap.py` : SCRIPT_PATH);
+const WATCH = () => SCRIPT().replace(/pmap\.py$/, "watch.py");  // 서브에이전트 진행 보기(탭으로 보기)
 const ICON = (n) => `mods/workspace-chrome/${n}.svg`;
 // 레이아웃에서 이 칸이 숨겨져 있으면 기록을 읽지 않는다(숨겨도 칸 코드는 살아 있어서)
 const panelHidden = () => {
@@ -385,6 +386,30 @@ export default class WhereWasI extends View {
     ]);
   }
 
+  // 카드의 Claude 서브에이전트를 herdr 탭에서 본다(12-01). 같은 이름의 탭이 있으면 그 탭으로 간다.
+  canWatch(k) {
+    const h0 = k.helpers[0] || {};
+    return Boolean(this.data?.transcript) && h0.kind !== "세션" && !isExternalKind(h0.kind) && k.helpers.some((h) => h.agent_id);
+  }
+
+  openWatch(k) {
+    const dir = String(this.data.transcript).replace(/\.jsonl$/, "");
+    const one = k.helpers.length === 1 ? k.helpers[0] : null;
+    const name = `서브에이전트 · ${one ? one.name : k.title}`.slice(0, 40);
+    const tab = spaces().flatMap((sp) => sp.tabs).find((x) => x.name === name);
+    if (tab) { run("tab.select", { id: tab.id }); return; }
+    const argv = ["python3", WATCH(), "--session-dir", dir, "--title", one ? one.name : k.title];
+    if (one) argv.push("--agent", one.agent_id);
+    run("tab.new", { name, argv, focus: true });
+  }
+
+  watchLink(k, id, t) {
+    return div().id(`watch-${id}`).flex_none().px(6).rounded(5).text_size(11).text_color(palette(t).work).cursor_pointer()
+      .hover((s) => s.bg(t.raised))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.openWatch(k); })
+      .child("탭으로 보기");
+  }
+
   // Hide 의 노드처럼: 끝 = 초록 체크 + 한 줄, 일하는 중 = 파란 테두리 + 모델 줄 + 지금 + 막대
   card(k, i, t) {
     const c = palette(t);
@@ -402,7 +427,8 @@ export default class WhereWasI extends View {
     if (working) {
       parts.push(h_flex().items_center().gap(5).pl(20).children([
         h0.kind === "세션" ? svg(ICON("terminal")).size(11).text_color(t.muted) : image(agentIcon(h0.kind)).size(11),
-        div().text_size(11).text_color(t.muted).child(h0.kind === "세션" ? "세션이 직접" : isExternalKind(h0.kind) ? `${h0.kind} · ${h0.model}` : `${h0.model || "Claude"} · ${h0.kind || ""}${k.helpers.length > 1 ? ` 외 ${k.helpers.length - 1}` : ""}`),
+        div().flex_1().text_size(11).text_color(t.muted).child(h0.kind === "세션" ? "세션이 직접" : isExternalKind(h0.kind) ? `${h0.kind} · ${h0.model}` : `${h0.model || "Claude"} · ${h0.kind || ""}${k.helpers.length > 1 ? ` 외 ${k.helpers.length - 1}` : ""}`),
+        this.canWatch(k) ? this.watchLink(k, id, t) : div(),
       ]));
       parts.push(div().h(1).bg(t.border).my(2));
       const nowH = k.helpers.find((x) => x.state === "working") || h0;
@@ -411,6 +437,7 @@ export default class WhereWasI extends View {
     } else {
       if (k.done_text) parts.push(div().pl(20).text_size(12).text_color(t.muted).child(k.done_text));
       parts.push(div().pl(20).pt(2).child(this.stepBar(k.cells, t, 3)));
+      if (this.canWatch(k)) parts.push(h_flex().pl(14).child(this.watchLink(k, id, t)));
     }
     const box = v_flex().id(`card-${id}`).gap(4).px(10).py(8).rounded(9)
       .bg(working ? t.background : t.surface)

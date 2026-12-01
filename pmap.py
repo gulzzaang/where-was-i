@@ -1185,6 +1185,7 @@ def build_map(sid, tr, hook_state=None):
                     "kind": x["kind"], "name": x["name"], "job": x["job"], "model": x.get("model", ""), "report": clean_md(x.get("report", ""), 320), "state": "working" if x["running"] else "done",
                     "time": f'{hm(x["start"])} ~ {"" if x["running"] else hm(x["end"])}',
                     "cells": x["cells"], "now": x["now"], "said": x["said"],
+                    "agent_id": x.get("agent_id") or "",  # 패널의 「탭으로 보기」 링크가 쓴다(12-01)
                 } for x in c["helpers"]],
             } for c in cards],
         })

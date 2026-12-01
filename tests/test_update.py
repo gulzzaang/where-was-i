@@ -202,6 +202,25 @@ class UpdateTests(unittest.TestCase):
         _git(self.work, "checkout", "-b", "no-upstream")
         self.assertEqual(herdr_setup.can_pull(str(self.work)), (False, "따라가는 원격 브랜치 없음"))
 
+    def test_update_quiet_writes_results_to_log(self):
+        # 뒤에서(--quiet) 돌 때도 결과는 update.log 에 남는다
+        self._push_board_main_js_change('const P = "__WWI_PMAP__"; // board v2\n')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = herdr_setup.update(str(self.work), quiet=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue(), "")
+        log = self.update_log.read_text(encoding="utf-8")
+        self.assertIn("바뀐 mod 파일", log)
+        self.assertIn("main.js", log)
+
+        # 건너뛴 이유도 남는다
+        (self.work / "untracked.txt").write_text("작업 중", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_skip = herdr_setup.update(str(self.work), quiet=True)
+        self.assertEqual(rc_skip, 0)
+        self.assertIn("건너뜀 — 고친 파일이 있음", self.update_log.read_text(encoding="utf-8"))
+
     def test_update_skips_dirty_worktree(self):
         self._push_board_main_js_change('const P = "__WWI_PMAP__"; // board v2\n')
         head_before = _git(self.work, "rev-parse", "HEAD")

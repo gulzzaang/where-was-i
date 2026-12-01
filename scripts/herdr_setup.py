@@ -84,6 +84,18 @@ def parent_of(n, i):
     return None
 
 
+def _parent_of_node(n, node):
+    """children 안에 node(같은 객체)가 있는 부모. 블록에 id 가 없어도 찾는다."""
+    if isinstance(n, dict):
+        for c in n.get("children") or []:
+            if c is node:
+                return n
+            r = _parent_of_node(c, node)
+            if r:
+                return r
+    return None
+
+
 def _find_block(n, mod):
     """content.mod 가 mod 인 블록을 찾는다."""
     if isinstance(n, dict):
@@ -128,11 +140,14 @@ def add_board_block(layout):
     host = _find_block(layout, "agents")
     if not host:
         return "no-host"
-    parent = parent_of(layout, host.get("id"))
+    parent = _parent_of_node(layout, host)
     children = parent.get("children") if isinstance(parent, dict) else None
-    if not isinstance(children, list) or host not in children:
+    if not isinstance(children, list):
         return "no-host"
-    children.insert(children.index(host), copy.deepcopy(BOARD_BLOCK))
+    idx = next((i for i, c in enumerate(children) if c is host), None)
+    if idx is None:
+        return "no-host"
+    children.insert(idx, copy.deepcopy(BOARD_BLOCK))
     return "added"
 
 
@@ -279,7 +294,8 @@ def install():
     if not os.path.exists(LAYOUT):
         print("✗ 레이아웃 main-progress 를 만들지 못함 — herdr 앱에서 레이아웃 main 이 있는지 보고 다시 설치해 주세요")
         sys.exit(1)
-    d = json.load(open(LAYOUT))
+    with open(LAYOUT, encoding="utf-8") as f:
+        d = json.load(f)
     layout_changed = False
     if not find(d, "where-was-i"):
         # 보통은 가운데 줄(work-body) 오른쪽. herdr 판이 달라 그 이름이 없으면 터미널 블록(main)이 든 줄 오른쪽.
@@ -295,9 +311,12 @@ def install():
     elif board_res == "no-host":
         print("보드 자리를 못 찾아 건너뜀 — 사이드바의 Agents 목록 블록이 없는 herdr 판")
     if layout_changed:
-        json.dump(d, open(LAYOUT, "w"), ensure_ascii=False, indent=1)
+        atomic_json_dump(LAYOUT, d, indent=1)
     print("레이아웃:", LAYOUT)
-    k = json.load(open(KEYS)) if os.path.exists(KEYS) else {}
+    k = {}
+    if os.path.exists(KEYS):
+        with open(KEYS, encoding="utf-8") as f:
+            k = json.load(f)
     shutil.copy(KEYS, KEYS + ".bak-where-was-i") if os.path.exists(KEYS) else None
     for sec, key, act in OURS:
         cur = k.setdefault(sec, {}).get(key)
@@ -305,7 +324,7 @@ def install():
             print(f"단축키 {key}({sec}) 는 이미 「{cur}」라 건너뜀")
             continue
         k[sec][key] = act
-    json.dump(k, open(KEYS, "w"), ensure_ascii=False, indent=2)
+    atomic_json_dump(KEYS, k, indent=2)
     print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥A 보드 넓게, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⌥B 보드 숨김 · 보임")
     if os.path.isdir(CLAUDE_DIR) or shutil.which("claude"):
         if install_hooks():
@@ -364,7 +383,8 @@ def _add_missing_keys():
     """단축키는 빈 키에만 넣는다(이미 다른 뜻이 걸린 키는 건너뛴다). 바뀐 게 있으면 True."""
     if not os.path.exists(KEYS):
         return False
-    k = json.load(open(KEYS))
+    with open(KEYS, encoding="utf-8") as f:
+        k = json.load(f)
     changed = False
     for sec, key, act in OURS:
         if k.get(sec, {}).get(key):
@@ -372,16 +392,12 @@ def _add_missing_keys():
         k.setdefault(sec, {})[key] = act
         changed = True
     if changed:
-        json.dump(k, open(KEYS, "w"), ensure_ascii=False, indent=2)
+        atomic_json_dump(KEYS, k, indent=2)
     return changed
 
 
-def update(repo=REPO, quiet=False):
-    """새로 받고 바뀐 mod 파일만 다시 복사한다. 레이아웃 · 단축키 · 훅은 없을 때만 넣는다."""
-    def say(msg):
-        if not quiet and msg:
-            print(msg)
-
+def _run_update(repo, say):
+    """update 본체 — 결과는 say 로 넘긴다(화면 또는 update.log)."""
     ok, reason = can_pull(repo)
     if not ok:
         say(f"건너뜀 — {reason}")
@@ -405,10 +421,11 @@ def update(repo=REPO, quiet=False):
     if not os.path.exists(LAYOUT):
         install()
     else:
-        d = json.load(open(LAYOUT))
+        with open(LAYOUT, encoding="utf-8") as f:
+            d = json.load(f)
         res = add_board_block(d)
         if res == "added":
-            json.dump(d, open(LAYOUT, "w"), ensure_ascii=False, indent=1)
+            atomic_json_dump(LAYOUT, d, indent=1)
         elif res == "no-host":
             say("보드 자리를 못 찾아 건너뜀 — 사이드바의 Agents 목록 블록이 없는 herdr 판")
     _add_missing_keys()
@@ -421,9 +438,32 @@ def update(repo=REPO, quiet=False):
     return 0
 
 
+def update(repo=REPO, quiet=False):
+    """새로 받고 바뀐 mod 파일만 다시 복사한다. 레이아웃 · 단축키 · 훅은 없을 때만 넣는다.
+
+    quiet 면 화면에 찍지 않고 결과를 UPDATE_LOG 에 남긴다(세션 시작 때 백그라운드로 돌 때).
+    """
+    if not quiet:
+        return _run_update(repo, print)
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        log = open(UPDATE_LOG, "a", encoding="utf-8")
+    except OSError:
+        return _run_update(repo, lambda _msg: None)
+
+    def say(msg):
+        log.write(f"{time.strftime('%Y-%m-%d %H:%M')} {msg}\n")
+        log.flush()
+
+    try:
+        return _run_update(repo, say)
+    finally:
+        log.close()
+
+
 def auto_update(arg):
-    os.makedirs(CACHE, exist_ok=True)
     if arg == "on":
+        os.makedirs(CACHE, exist_ok=True)
         with open(AUTO_FLAG, "w", encoding="utf-8") as f:
             f.write("1\n")
         print("자동 업데이트 켜짐 — 세션을 열 때 한 시간에 한 번 새 버전을 받는다")

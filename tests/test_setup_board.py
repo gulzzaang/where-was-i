@@ -94,6 +94,27 @@ class SetupBoardTests(unittest.TestCase):
         self.assertEqual(len(board_blocks), 1)
         self.assertEqual(len(children), 3)
 
+    def test_add_board_block_finds_host_without_id(self):
+        # id 없는 컨테이너가 먼저 있어도 agents 블록의 진짜 부모를 찾는다
+        layout = {
+            "id": "root",
+            "children": [
+                {"children": [{"type": "block", "content": {"mod": "spaces"}}]},
+                {
+                    "id": "sidebar-lists",
+                    "children": [
+                        {"id": "spaces", "type": "block", "content": {"mod": "spaces"}},
+                        {"type": "block", "content": {"mod": "agents"}},
+                    ],
+                },
+            ],
+        }
+        res = herdr_setup.add_board_block(layout)
+        self.assertEqual(res, "added")
+        children = layout["children"][1]["children"]
+        self.assertEqual([c.get("id") for c in children], ["spaces", "board", None])
+        self.assertEqual(children[1]["content"]["mod"], "where-was-i-board")
+
     def test_add_board_block_without_host_returns_false(self):
         layout = {
             "id": "root",

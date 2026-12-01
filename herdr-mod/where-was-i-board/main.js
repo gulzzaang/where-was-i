@@ -40,6 +40,7 @@ export default class Board extends View {
     this.wide = !!props()?.wide;
     this.folded = new Set();
     this.info = {};
+    this.loaded = false;  // 첫 load 가 끝났는지 — 그 전에는 since 를 채우지 않는다
     this.busy = false;
     this.lastRender = Date.now();  // 보드가 그려진 마지막 시각 — 숨어 있으면 pmap 을 부르지 않는다
     // 칸마다 마지막 상태와 바뀐 시각 — herdr 기본 Agents 목록과 같은 방식(재시작해도 남게)
@@ -83,6 +84,7 @@ export default class Board extends View {
         this.info = JSON.parse(r.stdout || "{}");
       } catch (e) { /* 다음 줄이 없어도 보드는 그린다 */ }
       this.busy = false;
+      this.loaded = true;
       cx.notify();
     });
   }
@@ -91,9 +93,13 @@ export default class Board extends View {
     let dirty = false;
     for (const a of list) {
       const s = a.status === "done" ? "idle" : a.status;
-      if (this.changed[a.address]?.s === s) continue;
-      // 처음 보는 칸은 pmap 이 준 상태 시각으로 채운다 — 「방금」이 덜 나오게
-      this.changed[a.address] = { s, at: this.info[a.address]?.since || now };
+      const prev = this.changed[a.address];
+      if (prev?.s === s) continue;
+      // 첫 load 전에는 pmap 정보가 없다 — now 로 저장하면 since 를 영영 못 쓴다
+      if (!prev && !this.loaded) continue;
+      // 처음 보는 칸만 pmap 이 준 상태 시각으로 채운다 — 「방금」이 덜 나오게.
+      // 이미 추적하던 칸이 바뀌면 바뀐 시각이 지금이다.
+      this.changed[a.address] = { s, at: prev ? now : this.info[a.address]?.since || now };
       dirty = true;
     }
     if (!dirty) return;

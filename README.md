@@ -51,6 +51,7 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 - `update` 는 저장소를 `git pull --ff-only` 로 받고, 바뀐 mod 파일만 다시 복사한다. 레이아웃 · 단축키 · Claude 훅은 없을 때만 넣는다(직접 바꾼 것을 덮지 않음).
 - 작업본에 커밋 안 한 변경이 있거나 지금 브랜치가 원격보다 앞서 있으면 받지 않고 건너뛴다(고치던 것을 덮지 않음). 따라가는 브랜치는 작업본의 지금 브랜치다.
 - `auto-update on` 이면 Claude Code 세션을 열 때(훅) 한 시간에 한 번까지 뒤에서 `update` 를 돈다. 결과는 `~/.cache/where-was-i/update.log`. 받기가 실패하면 패널 아래 줄에 「자동 업데이트 실패 · …」가 다음 성공 때까지 보인다.
+- 서브에이전트 카드의 「탭으로 보기」: herdr 탭에서 그 서브에이전트가 한 일 · 지금 하는 일 · 마지막 말을 3초마다 새로 보여 준다. 같은 이름의 탭이 있으면 그 탭으로 간다.
 
 ## 세션을 넘어 지난 기록 보기 (토큰 0)
 
@@ -76,6 +77,7 @@ Claude Code 대화 기록에서 지시마다 「내 말 · 바로 앞 AI 질문 
 - `ahead.py`: 남은 일(할 일 목록 · 계획서 · 계획 모드 · Codex update_plan)을 뽑고 고르는 순수 함수.
 - `history.py`: 세션을 넘은 지난 기록 — 되풀이 지적(`nags`) · 일지(`journal`) · 지난 세션 찾기(`find`).
 - `herdr-mod/where-was-i/`: herdr 패널(gpui-kit JS).
+- `watch.py`: Claude 서브에이전트 진행 보기. 패널의 서브에이전트 카드 「탭으로 보기」가 herdr 탭에서 띄운다(`--session-dir <세션 폴더> [--agent <id>]`).
 - `herdr-mod/where-was-i-agents/`: herdr 기본 Agents 복사본 + 기다리는 중 · 작업 중(합친 목록, 사이드바). `pmap.py board` 로 칸마다 「다음」 한 줄을 읽는다.
 - `scripts/herdr_setup.py`: 설치 · 업데이트 · 지우기.
 

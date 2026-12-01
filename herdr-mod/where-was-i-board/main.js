@@ -1,7 +1,8 @@
 // where was i — 세션 보드.
 // 모든 에이전트 칸을 「기다리는 중 · 작업 중」으로 묶고, 오래 기다린 칸을 위에 둔다.
 // 상태는 herdr 의 agents()(실시간), 「다음 · 하는 일」 한 줄은 pmap.py board(보일 때만 10초마다).
-// 진행 지도 화면의 왼쪽 사이드바 블록. 머리의 칩으로 공간 · 에이전트를 골라 걸러 본다(고른 값은 기억).
+// 진행 지도 화면의 왼쪽 사이드바 블록. 제목 줄 오른쪽 버튼으로 칩 줄을 펼쳐 공간 · 에이전트를 골라 걸러 본다
+// (칩 줄은 평소 숨김 — 자리를 아낀다. 고른 값과 펼침 여부는 기억).
 // 보기 · 이동만 한다. 메시지 보내기 · 승인 같은 조작은 넣지 않는다.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -43,6 +44,7 @@ export default class Board extends View {
     // 고른 필터 — 공간 이름 · 에이전트 이름, 빈 값은 전체
     try { this.filter = JSON.parse(localStorage.getItem("filter") ?? "{}"); } catch { this.filter = {}; }
     if (!this.filter || typeof this.filter !== "object") this.filter = {};
+    try { this.showFilters = localStorage.getItem("showFilters") === "1"; } catch { this.showFilters = false; }
     this.info = {};
     this.loaded = false;  // 첫 load 가 끝났는지 — 그 전에는 since 를 채우지 않는다
     this.busy = false;
@@ -140,6 +142,19 @@ export default class Board extends View {
     cx.notify();
   }
 
+  toggleFilters(cx) {
+    this.showFilters = !this.showFilters;
+    try { localStorage.setItem("showFilters", this.showFilters ? "1" : "0"); } catch { /* 기억 못 해도 지금은 바뀐다 */ }
+    cx.notify();
+  }
+
+  // 지금 걸려 있는 필터 이름(접혀 있을 때 제목 옆에 보인다) — 없으면 ""
+  activeLabel(opts) {
+    const sp = opts.spaces.includes(this.filter.space) ? this.filter.space : ALL;
+    const ag = opts.agents.includes(this.filter.agent) ? this.filter.agent : ALL;
+    return [sp, ag].filter(Boolean).join(" · ");
+  }
+
   // 칩 한 줄 — 고를 값이 둘 이상일 때만 보인다
   chips(t, key, values, cx) {
     if (values.length < 2) return null;
@@ -234,9 +249,18 @@ export default class Board extends View {
     const list = this.sorted().filter((a) => GROUP[a.status] && this.pass(a, opts));
     const by = (id) => list.filter((a) => GROUP[a.status] === id);
 
-    const title = h_flex().px(16).h(41).pt(14).pb(5).flex_none().items_center()
-      .child(div().text_size(11.5).font_medium().text_color(t.dim).child("세션 보드"));
-    const filters = [this.chips(t, "space", opts.spaces, cx), this.chips(t, "agent", opts.agents, cx)].filter(Boolean);
+    const active = this.activeLabel(opts);
+    const canFilter = opts.spaces.length > 1 || opts.agents.length > 1;
+    const title = h_flex().px(16).h(41).pt(14).pb(5).flex_none().gap(6).items_center()
+      .child(div().flex_none().text_size(11.5).font_medium().text_color(t.dim).child("세션 보드"))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.accent ?? t.foreground).child(active))
+      .when(canFilter, (el) => el.child(div().id("b-filter").flex_none().size(20).rounded(5).flex().items_center().justify_center()
+        .cursor_pointer().hover((h) => h.bg(t.hover))
+        .when(this.showFilters, (b) => b.bg(t.selected))
+        .tooltip(this.showFilters ? "필터 접기" : "공간 · 에이전트로 걸러 보기")
+        .on_click((_e, cx) => this.toggleFilters(cx))
+        .child(svg(ICON("layers")).size(13).text_color(active || this.showFilters ? t.foreground : t.dim))));
+    const filters = this.showFilters ? [this.chips(t, "space", opts.spaces, cx), this.chips(t, "agent", opts.agents, cx)].filter(Boolean) : [];
 
     const rows = GROUPS.flatMap((g) => {
       const m = by(g.id);  // 세션이 없어도 묶음 머리는 남긴다(박정욱 12-01)

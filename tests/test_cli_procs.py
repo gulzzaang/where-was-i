@@ -325,6 +325,35 @@ class CliProcsTests(unittest.TestCase):
         self.assertNotIn("opencode:ses_relay", sids)
         self.assertIn("opencode:ses_indep", sids)
 
+    def test_pick_opencode_skips_old_session_same_cwd(self):
+        # 리뷰 2: start 가 있는데 시작 시각 창 안에 세션이 없으면 같은 cwd 의 몇 시간 전 세션을 붙이지 않는다
+        self._make_opencode_db([("ses_old", "예전 오픈코드")])
+        old_ms = int((time.time() - 3 * 3600) * 1000)
+        con = sqlite3.connect(self.opencode_db)
+        con.execute(
+            "UPDATE session_v2 SET time_created=?, time_updated=?, time_busy=0, time_idle=?",
+            (old_ms, old_ms, old_ms),
+        )
+        con.commit()
+        con.close()
+
+        start = time.time()  # 방금 뜬 `opencode run` 프로세스
+        with patch.object(pmap, "_lsof_info", return_value=("/tmp/w", [])):
+            self.assertIsNone(pmap._pick_opencode({}, 300, start))
+
+            # 창 안에서 만들어진 세션은 그대로 고른다(새 세션이 생긴 뒤 다시 찾는 길)
+            fresh_ms = int((start + 10) * 1000)
+            con = sqlite3.connect(self.opencode_db)
+            con.execute(
+                "INSERT INTO session_v2 VALUES ('ses_fresh', NULL, '/tmp/w', '새 오픈코드', 'build', NULL, ?, ?, 0, ?, 'succeeded')",
+                (fresh_ms, fresh_ms, fresh_ms - 1000),
+            )
+            con.commit()
+            con.close()
+            pick = pmap._pick_opencode({}, 300, start)
+        self.assertIsNotNone(pick)
+        self.assertEqual(pick["id"], "ses_fresh")
+
     def test_list_sessions_reads_ps_once(self):
         # Review Focus 5: CLI 가 없을 때 pmap list_sessions 는 ps -axo 를 한 번만 부르고 lsof 는 안 부른다
         self._make_opencode_db([])

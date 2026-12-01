@@ -742,9 +742,10 @@ def _pick_opencode(table, pid, start):
     if start:
         near = [o for o in cands
                 if o.get("created") and -5 <= float(o["created"]) - float(start) <= 300]
+        # 시작 시각 창 안에 없으면 이 실행의 세션이 아직 없다 — 같은 cwd 의 예전 세션을 붙이지 않는다
         if near:
             cands = near
-        elif not cwd:
+        else:
             return None
     if not cands:
         return None

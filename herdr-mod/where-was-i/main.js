@@ -514,7 +514,7 @@ export default class WhereWasI extends View {
     if (tn.helpers && tn.helpers.length) chips.push(this.chip(`서브에이전트 ${tn.helpers.length}`, t));
     if (tn.files && tn.files.length) chips.push(this.chip(`파일 ${tn.files.length}`, t));
     if (tn.commits) chips.push(this.chip(`커밋 ${tn.commits}`, t, c.done));
-    if (tn.tests) chips.push(this.chip(`시험 ${tn.tests}`, t, tn.tests === "통과" ? c.done : c.ask));
+    if (tn.tests) chips.push(this.chip(`테스트 ${tn.tests}`, t, tn.tests === "통과" ? c.done : c.ask));
     if (chips.length) rows.push(h_flex().flex_wrap().gap(4).children(chips));
     if (full && tn.helpers && tn.helpers.length) rows.push(div().text_size(11).text_color(t.muted).child(`서브에이전트 · ${tn.helpers.join(" · ")}`));
     if (full && tn.files && tn.files.length) rows.push(div().text_size(11).text_color(t.muted).child(`고친 파일 · ${tn.files.join(", ")}`));

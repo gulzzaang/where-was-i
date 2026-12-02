@@ -257,7 +257,7 @@ def summarize_tool_input(tool, inp):
         info = {"file": base}
         if TEST_FILE.search(p):
             info["test"] = True
-            info["act"] = f"시험 파일 {base} 쓰는 중"
+            info["act"] = f"테스트 파일 {base} 쓰는 중"
         elif re.search(r"report|보고", base, re.I):
             info["act"] = "보고서 쓰는 중"
         else:
@@ -286,7 +286,7 @@ def summarize_tool_input(tool, inp):
             info["act"] = "커밋하는 중"
         elif TEST_CMD.search(c):
             info["test"] = True
-            info["act"] = "시험 돌리는 중"
+            info["act"] = "테스트 실행 중"
         elif re.search(r"\b(sed -i|apply_patch|python3? .*write|cat >)", c):
             info["edit"] = True
             info["act"] = "파일 고치는 중"

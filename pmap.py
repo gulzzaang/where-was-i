@@ -1175,7 +1175,7 @@ def new_ev():
 
 
 def scan_lines(lines, ev=None):
-    """기록 줄들에서 흔적을 모은다: 시험 쓰기 · 실패 · 구현 · 통과 · 커밋 · 마지막 행동. ev 를 주면 이어서 쌓는다."""
+    """기록 줄들에서 흔적을 모은다: 테스트 작성 · 실패 · 구현 · 통과 · 커밋 · 마지막 행동. ev 를 주면 이어서 쌓는다."""
     ev = ev or new_ev()
     pending = ev.setdefault("_pending", {})
     for d in lines:
@@ -1205,7 +1205,7 @@ def scan_lines(lines, ev=None):
                         fl.append(base)
                     if TEST_FILE.search(p):
                         ev["test_write"] = ev["test_write"] or ts
-                        ev["now"] = f"시험 파일 {base} 쓰는 중"
+                        ev["now"] = f"테스트 파일 {base} 쓰는 중"
                     elif re.search(r"report|보고", base, re.I):
                         ev["now"] = "보고서 쓰는 중"
                     else:
@@ -1231,7 +1231,7 @@ def scan_lines(lines, ev=None):
                         ev["now"] = "커밋하는 중"
                     elif TEST_CMD.search(c):
                         pending[b.get("id")] = ("test", ts)
-                        ev["now"] = "시험 돌리는 중"
+                        ev["now"] = "테스트 실행 중"
                     elif re.search(r"\b(sed -i|apply_patch|python3? .*write|cat >)", c):
                         if ev["fail"] or ev["test_write"]:
                             ev["impl"] = ev["impl"] or ts
@@ -1275,7 +1275,7 @@ def helper_cells(kind, ev, running):
                 for i, p in enumerate(plan)]
     if kind in ("검토", "조사", "계획"):
         return [[kind, "working" if running else "done", hm(ev["last"]) if not running else "", "짐작"]]
-    names = ["시험 쓰기", "실패 확인", "구현", "통과", "커밋"]
+    names = ["테스트 작성", "실패 확인", "구현", "통과", "커밋"]
     times = [ev["test_write"], ev["fail"], ev["impl"], ev["pass"], ev["commit"]]
     # 뒤 칸이 끝났으면 앞 칸도 끝
     done = [bool(t) for t in times]
@@ -2050,7 +2050,7 @@ def codex_act(cmd):
     if "git commit" in c:
         return "커밋"
     if TEST_CMD.search(c):
-        return "시험 돌림"
+        return "테스트 실행"
     if re.match(r"(sed -n|cat |rg |grep |ls|find |head |tail |nl )", c):
         return "코드 읽음"
     return "명령 돌림"
@@ -2092,7 +2092,7 @@ def build_codex_map(path, alive):
                 cur["acts"].append([ts, act])
         elif t == "response_item" and pt == "custom_tool_call_output" and cur is not None:
             act = pending.pop(p.get("call_id"), "")
-            if act == "시험 돌림":
+            if act == "테스트 실행":
                 out = text_of(p.get("output"))
                 if FAIL_OUT.search(out):
                     cur["fail"] = cur["fail"] or ts
@@ -2422,13 +2422,13 @@ def build_antigravity_map(path, alive, sid=""):
                         base = os.path.basename(p)
                         if base and base not in cur["files"] and len(cur["files"]) < 40:
                             cur["files"].append(base)
-                        act = f"시험 파일 {base} 씀" if TEST_FILE.search(p) else (f"{base} 고침" if base else "파일 고침")
+                        act = f"테스트 파일 {base} 씀" if TEST_FILE.search(p) else (f"{base} 고침" if base else "파일 고침")
                     elif tname == "run_command":
                         cmd = _unwrap_arg(args.get("CommandLine") or "")
                         if "git commit" in cmd:
                             act, pkind = "커밋", "commit"
                         elif TEST_CMD.search(cmd):
-                            act, pkind = "시험 돌림", "test"
+                            act, pkind = "테스트 실행", "test"
                         elif re.search(r"\b(sed -i|apply_patch|cat\s*>)", cmd):
                             act = "파일 고침"
                         else:
@@ -2680,7 +2680,7 @@ def build_opencode_map(db_path, oc_sid, alive):
                             if status == "completed" and not re.search(r"(nothing to commit|error:|fatal:)", out, re.I):
                                 cur["commits"] += 1
                         elif TEST_CMD.search(cmd):
-                            act = "시험 돌림"
+                            act = "테스트 실행"
                             if status == "completed":
                                 if FAIL_OUT.search(out):
                                     if not cur["pass"]:
@@ -2696,7 +2696,7 @@ def build_opencode_map(db_path, oc_sid, alive):
                         base = os.path.basename(p)
                         if base and base not in cur["files"] and len(cur["files"]) < 40:
                             cur["files"].append(base)
-                        act = f"시험 파일 {base} 씀" if TEST_FILE.search(p) else (f"{base} 고침" if base else "파일 고침")
+                        act = f"테스트 파일 {base} 씀" if TEST_FILE.search(p) else (f"{base} 고침" if base else "파일 고침")
                     elif tname in ("read", "grep", "glob", "list", "find"):
                         act = "코드 읽음"
                     elif tname in ("task", "subagent"):
@@ -2843,7 +2843,7 @@ def _copilot_tool_act(tname, args, cur):
         if "git commit" in cmd:
             return "커밋", "commit"
         if TEST_CMD.search(cmd):
-            return "시험 돌림", "test"
+            return "테스트 실행", "test"
         if re.search(r"\b(sed -i|apply_patch|cat\s*>)", cmd):
             return "파일 고침", ""
         return "명령 돌림", ""
@@ -2852,7 +2852,7 @@ def _copilot_tool_act(tname, args, cur):
         base = os.path.basename(p)
         if base and base not in cur["files"] and len(cur["files"]) < 40:
             cur["files"].append(base)
-        return (f"시험 파일 {base} 씀" if TEST_FILE.search(p) else (f"{base} 고침" if base else "파일 고침")), ""
+        return (f"테스트 파일 {base} 씀" if TEST_FILE.search(p) else (f"{base} 고침" if base else "파일 고침")), ""
     if tl in ("view", "read", "read_file", "grep", "glob", "list_dir", "find"):
         return "코드 읽음", ""
     if tl in ("task", "subagent", "agent"):

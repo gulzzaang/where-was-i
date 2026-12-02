@@ -219,8 +219,8 @@ class CliCardsTests(unittest.TestCase):
             "OpenCode 에 맡김 · pmap.py 고치는 중",
         )
         self.assertEqual(
-            pmap.cli_label({"kind": "codex", "prompt": "테스트"}, "시험 돌리는 중"),
-            "Codex 에 맡김 · 시험 돌리는 중",
+            pmap.cli_label({"kind": "codex", "prompt": "테스트"}, "테스트 실행 중"),
+            "Codex 에 맡김 · 테스트 실행 중",
         )
 
         # 지금을 모르면 prompt 앞 40자

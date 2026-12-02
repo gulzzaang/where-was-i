@@ -169,7 +169,7 @@ class CliCardsTests(unittest.TestCase):
         run = Path(self.tmp) / "run-start"
         run.mkdir()
         (run / "진행.md").write_text(
-            "- 18:17:41 시작 — 저장소 /Users/yuribee/Documents/where-was-i · 브랜치 feat/cli-cards · "
+            "- 18:17:41 시작 — 저장소 /Users/me/where-was-i · 브랜치 feat/cli-cards · "
             "base ac00c46668 · 테스트 먼저 agy gemini-4-neon-high · "
             "구현 opencode opencode-go/deepseek-v4.1-flash → agy gemini-4-neon-high · "
             "리뷰 agy claude-opus-5-5-high\n",

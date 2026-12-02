@@ -2599,14 +2599,27 @@ def build_opencode_map(db_path, oc_sid, alive):
         hrow = c.execute("SELECT COUNT(*) FROM session_v2 WHERE parent_id = ?", (oc_sid,)).fetchone()
         helpers_count = int(hrow[0]) if hrow else 0
         mrows = c.execute(
-            "SELECT type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq ASC, time_created ASC",
+            "SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq ASC, time_created ASC",
             (oc_sid,)
         ).fetchall()
+        # OpenCode 2.4 부터 답 글 · 도구 기록은 session_part 에 따로 들어가고 message 의 content 는 빈 배열이다
+        parts = {}
+        try:
+            for mid, praw in c.execute(
+                "SELECT message_id, data FROM session_part WHERE session_id = ? ORDER BY time_created ASC, ordinal ASC",
+                (oc_sid,)
+            ):
+                try:
+                    parts.setdefault(mid, []).append(json.loads(praw))
+                except Exception:
+                    pass
+        except Exception:
+            parts = {}
         con.close()
     except Exception:
-        mrows = []
+        mrows, parts = [], {}
 
-    for mtype, t_cr, raw in mrows:
+    for mid, mtype, t_cr, raw in mrows:
         ts = _ms_iso(t_cr)
         if ts:
             first_ts = first_ts or ts
@@ -2631,7 +2644,7 @@ def build_opencode_map(db_path, oc_sid, alive):
             mj = d.get("model")
             if isinstance(mj, dict) and mj.get("id"):
                 model = mj["id"]
-            for blk in d.get("content") or []:
+            for blk in d.get("content") or parts.get(mid) or []:
                 if not isinstance(blk, dict):
                     continue
                 bt = blk.get("type")

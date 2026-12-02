@@ -138,6 +138,33 @@ class WatchCliTests(unittest.TestCase):
         self.assertIn("deepseek-v4.1-flash", r.stdout)
         self.assertIn("OpenCode 수정을 마쳤습니다.", r.stdout)
 
+    def test_watch_cli_opencode_reads_session_part(self):
+        # OpenCode 2.4: message 의 content 는 빈 배열이고 답 글은 session_part 에 따로 있다
+        dbp = Path(self.tmp.name) / "opencode-parts.db"
+        now_ms = int(time.time() * 1000)
+        con = sqlite3.connect(dbp)
+        c = con.cursor()
+        c.execute(
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, agent TEXT, model TEXT, "
+            "time_created INTEGER, time_updated INTEGER, time_busy INTEGER, time_idle INTEGER, idle_outcome TEXT)"
+        )
+        c.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+        c.execute("CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT, "
+                  "time_created INTEGER, time_updated INTEGER, data TEXT)")
+        c.execute("INSERT INTO session_v2 VALUES (?, NULL, '/tmp/w', '', 'build', ?, ?, ?, ?, ?, 'succeeded')",
+                  ("ses_p", json.dumps({"id": "deepseek-v4.1-flash"}), now_ms - 5000, now_ms - 1000, now_ms - 4000, now_ms - 1000))
+        c.execute("INSERT INTO session_message VALUES ('m1', 'ses_p', 'user', 1, ?, ?)", (now_ms - 4500, json.dumps({"text": "함수 찾아줘"})))
+        c.execute("INSERT INTO session_message VALUES ('m2', 'ses_p', 'assistant', 2, ?, ?)",
+                  (now_ms - 2000, json.dumps({"model": {"id": "deepseek-v4.1-flash"}, "content": []})))
+        c.execute("INSERT INTO session_part VALUES ('m2', 'ses_p', 0, 'text', NULL, ?, ?, ?)",
+                  (now_ms - 1900, now_ms - 1900, json.dumps({"type": "text", "text": "함수는 3개입니다."})))
+        con.commit()
+        con.close()
+
+        r = self.run_cli("--cli", "opencode", "--session", "ses_p", "--db", str(dbp), "--once")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("함수는 3개입니다.", r.stdout)
+
     def test_watch_cli_agy_once(self):
         conv_id = "11111111-2222-3333-4444-555555555555"
         tr = self.home / ".gemini" / "antigravity-cli" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"

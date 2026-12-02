@@ -274,7 +274,7 @@ export default class WhereWasI extends View {
       rows.push(h_flex().items_center().gap(6).children([
         svg(ICON("spinner")).size(11).text_color(c.work),
         div().flex_1().min_w(0).truncate().text_size(12).text_color(c.work)
-          .child(`지금 · ${w.key ? w.key + " " : ""}${w.title}${cur ? " · " + cur[0] : ""}${nowH.now && (!cur || cur[0] !== nowH.now) ? " · " + nowH.now : ""}`),
+          .child(`지금 · ${w.key && !w.cli ? w.key + " " : ""}${w.title}${cur ? " · " + cur[0] : ""}${nowH.now && (!cur || cur[0] !== nowH.now) ? " · " + nowH.now : ""}`),
       ]));
     }
     const a = d.ahead;
@@ -430,7 +430,7 @@ export default class WhereWasI extends View {
     const h0 = k.helpers[0] || {};
     const top = h_flex().items_center().gap(7).children([
       this.mark(working ? "working" : "done", t, 13),
-      k.key ? div().text_size(11).font_semibold().text_color(c.work).child(k.key) : div(),
+      k.key && !k.cli ? div().text_size(11).font_semibold().text_color(c.work).child(k.key) : div(),  // CLI 카드 key 는 내부 id 라 안 보인다
       div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(k.title),
       k.cli && k.cli.bg ? this.chip("뒤에서", t) : div(),
       div().text_size(10).text_color(t.dim).child(k.time),

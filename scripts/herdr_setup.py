@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """where was i — herdr 패널 · 합친 Agents 목록 · Claude Code 훅 설치 · 지우기.
 
-  python3 scripts/herdr_setup.py install    패널 · 목록 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
+  python3 scripts/herdr_setup.py install    패널 · 목록 · 사용량 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
   python3 scripts/herdr_setup.py update     새로 받고(git pull) 바뀐 mod 파일만 다시 복사 — 고치던 작업본은 건너뜀
   python3 scripts/herdr_setup.py auto-update on|off|status   세션을 열 때 한 시간에 한 번 update 할지
-  python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 목록 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
+  python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 목록 · 사용량 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
 
 정해 둔 설치 자리: ~/.where-was-i (git clone https://github.com/gulzzaang/where-was-i.git ~/.where-was-i)
 
 진행 지도 화면 사이드바의 Agents 목록 맨 위에 기다리는 중 · 작업 중(보드 표기) — 아래는 herdr 기본 목록 그대로.
 herdr 기본 Agents 가 바뀌면 install · update 가 알려 준다.
+상태줄(workspace-status)은 상태 칸 · CLI 사용량(cli-usage) 칸을 담은 row 로 바꾼다.
 
 단축키
   ⌘⇧I  오른쪽 패널 숨김 · 보임 (숨기면 기록을 읽지 않는다)
@@ -30,6 +31,8 @@ MOD_DST = os.path.join(APP, "mods", "where-was-i")
 AGENTS_SRC = os.path.join(REPO, "herdr-mod", "where-was-i-agents")
 AGENTS_DST = os.path.join(APP, "mods", "where-was-i-agents")
 AGENTS_BASE = os.path.join(AGENTS_SRC, "BASE.sha256")
+USAGE_SRC = os.path.join(REPO, "herdr-mod", "cli-usage")
+USAGE_DST = os.path.join(APP, "mods", "cli-usage")
 HERDR_AGENTS_JS = os.path.join(APP, "mods", "agents", "main.js")
 BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")  # 예전 판 설치를 걷기 위해서만 남긴다
 LAYOUT = os.path.join(APP, "layouts", "main-progress.json")
@@ -171,6 +174,30 @@ def use_merged_agents(layout):
     if _find_block(layout, "where-was-i-agents"):
         return "exists"
     return "no-host"
+
+
+def use_usage_status(layout):
+    """상태줄(workspace-status) 블록을 「상태 · CLI 사용량」 row 로 바꾼다.
+
+    "changed" | "exists" | "no-host" — cli-usage 가 이미 있으면 그대로 두고, 상태줄 블록도 cli-usage 블록도 없으면 레이아웃을 건드리지 않는다.
+    """
+    if _find_block(layout, "cli-usage"):
+        return "exists"
+    host = _find_block(layout, "workspace-status")
+    if not host:
+        return "no-host"
+    row = {
+        "id": host.get("id"),
+        "type": "row",
+        "size": host.get("size"),
+        "children": [
+            {"id": "status-main", "type": "block", "content": {"mod": "workspace-status"}, "size": {"px": 470}},
+            {"id": "status-usage", "type": "block", "content": {"mod": "cli-usage"}, "size": {"weight": 1}},
+        ],
+    }
+    host.clear()
+    host.update(row)
+    return "changed"
 
 
 def agents_base_changed(base_path=AGENTS_BASE, herdr_js=HERDR_AGENTS_JS):
@@ -321,6 +348,8 @@ def install():
     print("패널 복사:", MOD_DST, "(기록 읽기:", pmap_path + ")")
     copy_mod(AGENTS_SRC, AGENTS_DST, pmap_path)
     print("목록 복사:", AGENTS_DST)
+    copy_mod(USAGE_SRC, USAGE_DST, pmap_path)
+    print("사용량 복사:", USAGE_DST)
     if to_trash(BOARD_DST):
         print("예전 보드 폴더 휴지통으로:", BOARD_DST)
     if not os.path.exists(LAYOUT):
@@ -348,6 +377,11 @@ def install():
         layout_changed = True
     elif board_res == "no-host":
         print("Agents 목록 자리를 못 찾아 건너뜀")
+    usage_res = use_usage_status(d)
+    if usage_res == "changed":
+        layout_changed = True
+    elif usage_res == "no-host":
+        print("상태줄 자리를 못 찾아 사용량 칸은 건너뜀")
     if layout_changed:
         atomic_json_dump(LAYOUT, d, indent=1)
     print("레이아웃:", LAYOUT)
@@ -458,6 +492,7 @@ def _run_update(repo, say):
     pmap_path = os.path.join(repo, "pmap.py")
     changed = copy_mod(os.path.join(repo, "herdr-mod", "where-was-i"), MOD_DST, pmap_path)
     changed += copy_mod(os.path.join(repo, "herdr-mod", "where-was-i-agents"), AGENTS_DST, pmap_path)
+    changed += copy_mod(os.path.join(repo, "herdr-mod", "cli-usage"), USAGE_DST, pmap_path)
     say("바뀐 mod 파일: " + (", ".join(changed) if changed else "없음"))
     if to_trash(BOARD_DST):
         say("예전 보드 폴더 휴지통으로: " + BOARD_DST)
@@ -468,10 +503,13 @@ def _run_update(repo, say):
         with open(LAYOUT, encoding="utf-8") as f:
             d = json.load(f)
         res = use_merged_agents(d)
-        if res == "changed":
+        usage_res = use_usage_status(d)
+        if res == "changed" or usage_res == "changed":
             atomic_json_dump(LAYOUT, d, indent=1)
-        elif res == "no-host":
+        if res == "no-host":
             say("Agents 목록 자리를 못 찾아 건너뜀")
+        if usage_res == "no-host":
+            say("상태줄 자리를 못 찾아 사용량 칸은 건너뜀")
     _add_missing_keys()
     base_path = os.path.join(repo, "herdr-mod", "where-was-i-agents", "BASE.sha256")
     if agents_base_changed(base_path, HERDR_AGENTS_JS):
@@ -575,7 +613,7 @@ def uninstall():
     removed = uninstall_hooks()
     if removed:
         print(f"Claude 훅 걷음({removed}개, 우리 것만, 백업: .bak-where-was-i-uninstall)")
-    for p in (MOD_DST, AGENTS_DST, BOARD_DST, LAYOUT):
+    for p in (MOD_DST, AGENTS_DST, USAGE_DST, BOARD_DST, LAYOUT):
         t = to_trash(p)
         if t:
             print("휴지통으로:", p)

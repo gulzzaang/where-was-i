@@ -230,15 +230,20 @@ class SetupMergedAgentsTests(unittest.TestCase):
 
         panel_src = Path(self.tmp) / "panel-src"
         agents_src = Path(self.tmp) / "agents-src"
+        usage_src = Path(self.tmp) / "usage-src"
         panel_src.mkdir()
         agents_src.mkdir()
+        usage_src.mkdir()
         (panel_src / "mod.json").write_text('{"place":"none"}', encoding="utf-8")
         (panel_src / "main.js").write_text('const P = "__WWI_PMAP__";', encoding="utf-8")
         (agents_src / "mod.json").write_text('{ "place": "none", "title": "Agents" }', encoding="utf-8")
         (agents_src / "main.js").write_text('const P = "__WWI_PMAP__";', encoding="utf-8")
+        (usage_src / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }', encoding="utf-8")
+        (usage_src / "main.js").write_text("export default class CliUsage {}\n", encoding="utf-8")
 
         panel_dst = app_dir / "mods" / "where-was-i"
         agents_dst = app_dir / "mods" / "where-was-i-agents"
+        usage_dst = app_dir / "mods" / "cli-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         board_dst.mkdir(parents=True)
         (board_dst / "mod.json").write_text('{ "place": "none", "title": "세션 보드" }', encoding="utf-8")
@@ -273,6 +278,8 @@ class SetupMergedAgentsTests(unittest.TestCase):
                 patch.object(herdr_setup, "MOD_DST", str(panel_dst)), \
                 patch.object(herdr_setup, "AGENTS_SRC", str(agents_src), create=True), \
                 patch.object(herdr_setup, "AGENTS_DST", str(agents_dst), create=True), \
+                patch.object(herdr_setup, "USAGE_SRC", str(usage_src), create=True), \
+                patch.object(herdr_setup, "USAGE_DST", str(usage_dst), create=True), \
                 patch.object(herdr_setup, "BOARD_DST", str(board_dst)), \
                 patch.object(herdr_setup, "LAYOUT", str(layout_path)), \
                 patch.object(herdr_setup, "KEYS", str(keys_path)), \
@@ -337,15 +344,20 @@ class SetupMergedAgentsTests(unittest.TestCase):
 
         panel_src = Path(self.tmp) / "panel-src"
         agents_src = Path(self.tmp) / "agents-src"
+        usage_src = Path(self.tmp) / "usage-src"
         panel_src.mkdir()
         agents_src.mkdir()
+        usage_src.mkdir()
         (panel_src / "mod.json").write_text('{"place":"none"}', encoding="utf-8")
         (panel_src / "main.js").write_text('const P = "__WWI_PMAP__";', encoding="utf-8")
         (agents_src / "mod.json").write_text('{ "place": "none", "title": "Agents" }', encoding="utf-8")
         (agents_src / "main.js").write_text('const P = "__WWI_PMAP__";', encoding="utf-8")
+        (usage_src / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }', encoding="utf-8")
+        (usage_src / "main.js").write_text("export default class CliUsage {}\n", encoding="utf-8")
 
         panel_dst = app_dir / "mods" / "where-was-i"
         agents_dst = app_dir / "mods" / "where-was-i-agents"
+        usage_dst = app_dir / "mods" / "cli-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         keys_path = app_dir / "keys.json"
         claude_dir = home / ".claude"
@@ -364,6 +376,8 @@ class SetupMergedAgentsTests(unittest.TestCase):
                 patch.object(herdr_setup, "MOD_DST", str(panel_dst)), \
                 patch.object(herdr_setup, "AGENTS_SRC", str(agents_src), create=True), \
                 patch.object(herdr_setup, "AGENTS_DST", str(agents_dst), create=True), \
+                patch.object(herdr_setup, "USAGE_SRC", str(usage_src), create=True), \
+                patch.object(herdr_setup, "USAGE_DST", str(usage_dst), create=True), \
                 patch.object(herdr_setup, "BOARD_DST", str(board_dst)), \
                 patch.object(herdr_setup, "LAYOUT", str(layout_path)), \
                 patch.object(herdr_setup, "KEYS", str(keys_path)), \
@@ -396,6 +410,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         app_dir = home / ".config" / "herdr-app"
         panel_dst = app_dir / "mods" / "where-was-i"
         agents_dst = app_dir / "mods" / "where-was-i-agents"
+        usage_dst = app_dir / "mods" / "cli-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         panel_dst.mkdir(parents=True)
         agents_dst.mkdir(parents=True)
@@ -412,6 +427,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
                 patch.object(herdr_setup, "APP", str(app_dir)), \
                 patch.object(herdr_setup, "MOD_DST", str(panel_dst)), \
                 patch.object(herdr_setup, "AGENTS_DST", str(agents_dst), create=True), \
+                patch.object(herdr_setup, "USAGE_DST", str(usage_dst), create=True), \
                 patch.object(herdr_setup, "BOARD_DST", str(board_dst)), \
                 patch.object(herdr_setup, "LAYOUT", str(layout_path)), \
                 patch.object(herdr_setup, "KEYS", str(keys_path)), \

@@ -71,12 +71,16 @@ class UpdateTests(unittest.TestCase):
         (self.pusher / "wwi_hook.py").write_text("# stub hook\n", encoding="utf-8")
         panel_src = self.pusher / "herdr-mod" / "where-was-i"
         agents_src = self.pusher / "herdr-mod" / "where-was-i-agents"
+        usage_src = self.pusher / "herdr-mod" / "cli-usage"
         panel_src.mkdir(parents=True)
         agents_src.mkdir(parents=True)
+        usage_src.mkdir(parents=True)
         (panel_src / "mod.json").write_text('{"place": "none", "title": "where was i"}\n', encoding="utf-8")
         (panel_src / "main.js").write_text('const P = "__WWI_PMAP__"; // panel v1\n', encoding="utf-8")
         (agents_src / "mod.json").write_text('{ "place": "none", "title": "Agents" }\n', encoding="utf-8")
         (agents_src / "main.js").write_text('const P = "__WWI_PMAP__"; // agents v1\n', encoding="utf-8")
+        (usage_src / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }\n', encoding="utf-8")
+        (usage_src / "main.js").write_text("export default class CliUsage {} // usage v1\n", encoding="utf-8")
         _git(self.pusher, "add", ".")
         _git(self.pusher, "commit", "-m", "init")
         _git(self.pusher, "push", "-u", "origin", "main")
@@ -87,14 +91,18 @@ class UpdateTests(unittest.TestCase):
         # 임시 설치 상태 구성(패널 · 합친 Agents 목록 · 레이아웃 · 단축키 · 훅이 이미 깔린 상태)
         self.panel_dst = self.app_dir / "mods" / "where-was-i"
         self.agents_dst = self.app_dir / "mods" / "where-was-i-agents"
+        self.usage_dst = self.app_dir / "mods" / "cli-usage"
         self.board_dst = self.app_dir / "mods" / "where-was-i-board"
         self.panel_dst.mkdir(parents=True)
         self.agents_dst.mkdir(parents=True)
+        self.usage_dst.mkdir(parents=True)
         pmap_str = str(self.work / "pmap.py")
         (self.panel_dst / "mod.json").write_text('{"place": "none", "title": "where was i"}\n', encoding="utf-8")
         (self.panel_dst / "main.js").write_text(f'const P = "{pmap_str}"; // panel v1\n', encoding="utf-8")
         (self.agents_dst / "mod.json").write_text('{ "place": "none", "title": "Agents" }\n', encoding="utf-8")
         (self.agents_dst / "main.js").write_text(f'const P = "{pmap_str}"; // agents v1\n', encoding="utf-8")
+        (self.usage_dst / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }\n', encoding="utf-8")
+        (self.usage_dst / "main.js").write_text("export default class CliUsage {} // usage v1\n", encoding="utf-8")
 
         self.layout_path = self.app_dir / "layouts" / "main-progress.json"
         self.layout_path.parent.mkdir(parents=True)
@@ -151,6 +159,8 @@ class UpdateTests(unittest.TestCase):
             patch.object(herdr_setup, "MOD_DST", str(self.panel_dst)),
             patch.object(herdr_setup, "AGENTS_SRC", str(self.work / "herdr-mod" / "where-was-i-agents"), create=True),
             patch.object(herdr_setup, "AGENTS_DST", str(self.agents_dst), create=True),
+            patch.object(herdr_setup, "USAGE_SRC", str(self.work / "herdr-mod" / "cli-usage"), create=True),
+            patch.object(herdr_setup, "USAGE_DST", str(self.usage_dst), create=True),
             patch.object(herdr_setup, "AGENTS_BASE", str(self.work / "herdr-mod" / "where-was-i-agents" / "BASE.sha256"), create=True),
             patch.object(herdr_setup, "HERDR_AGENTS_JS", str(self.app_dir / "mods" / "agents" / "main.js"), create=True),
             patch.object(herdr_setup, "BOARD_DST", str(self.board_dst), create=True),

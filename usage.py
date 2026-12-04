@@ -86,6 +86,13 @@ def _which(name):
     return shutil.which(name, path=_search_path())
 
 
+def _child_env():
+    """자식 프로세스에도 보강된 PATH 를 넘긴다 — 래퍼 · 하위 도구가 원래 PATH 를 물려받지 않게."""
+    env = dict(os.environ)
+    env["PATH"] = _search_path()
+    return env
+
+
 def _percent(used, limit):
     """한도 대비 사용률(%) — 0~100 으로 자르고 소수 한 자리로 맞춘다."""
     if not (limit > 0) or not math.isfinite(used):
@@ -114,9 +121,11 @@ def _wait_rpc(queue_in, message_id, deadline):
             continue
         if not isinstance(msg, dict):
             continue
-        if msg.get("id") == message_id and ("result" in msg or "error" in msg):
-            if "error" in msg:
-                raise UsageError("codex 사용량을 읽지 못했습니다")
+        if msg.get("id") != message_id:
+            continue
+        if msg.get("error") is not None:
+            raise UsageError("codex 사용량을 읽지 못했습니다")
+        if "result" in msg:
             return msg
 
 
@@ -153,6 +162,7 @@ def collect_codex():
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        env=_child_env(),
         text=True,
         bufsize=1,
     )
@@ -314,6 +324,7 @@ def collect_antigravity():
             [path, "usage"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
+            env=_child_env(),
             text=True,
             timeout=30,
         )
@@ -393,6 +404,15 @@ def _number(value):
     return None
 
 
+def _created_at(data, fallback):
+    """data.time.created → float, 없거나 time 이 객체가 아니면 fallback(time_created)."""
+    raw = data.get("time")
+    created = _number(raw.get("created")) if isinstance(raw, dict) else None
+    if created is None:
+        created = _number(fallback)
+    return created
+
+
 def _tables(conn):
     return {
         row[0]
@@ -416,27 +436,31 @@ def _opencode_rows(conn):
                 continue
             if data.get("providerID") != "opencode-go" or data.get("role") != "assistant":
                 continue
-            created = _number((data.get("time") or {}).get("created"))
-            if created is None:
-                created = _number(time_created)
+            created = _created_at(data, time_created)
             cost = _number(data.get("cost"))
             messages.append((message_id, created, cost))
 
-        if "part" in tables:
+        if "part" in tables and messages:
+            # 대상 메시지의 part 만 읽는다 — 무관한 행의 data 를 파싱하지 않는다.
             parts = {}
-            for message_id, time_created, data_raw in conn.execute(
-                "SELECT message_id, time_created, data FROM part"
-            ):
-                data = _json_object(data_raw)
-                if not data or data.get("type") != "step-finish":
-                    continue
-                cost = _number(data.get("cost"))
-                if cost is None:
-                    continue
-                created = _number((data.get("time") or {}).get("created"))
-                if created is None:
-                    created = _number(time_created)
-                parts.setdefault(message_id, []).append((created, cost))
+            message_ids = list({message_id for message_id, _created, _cost in messages})
+            for start in range(0, len(message_ids), 500):
+                chunk = message_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for message_id, time_created, data_raw in conn.execute(
+                    f"SELECT message_id, time_created, data FROM part WHERE message_id IN ({placeholders})",
+                    chunk,
+                ):
+                    if isinstance(data_raw, str) and data_raw.startswith(('{"type":"tool",', '{"type":"text",')):
+                        continue
+                    data = _json_object(data_raw)
+                    if not data or data.get("type") != "step-finish":
+                        continue
+                    cost = _number(data.get("cost"))
+                    if cost is None:
+                        continue
+                    created = _created_at(data, time_created)
+                    parts.setdefault(message_id, []).append((created, cost))
 
             for message_id, created, cost in messages:
                 message_parts = parts.get(message_id)
@@ -470,9 +494,7 @@ def _opencode_rows(conn):
             cost = _number(data.get("cost"))
             if cost is None or cost < 0:
                 continue
-            created = _number((data.get("time") or {}).get("created"))
-            if created is None:
-                created = _number(time_created)
+            created = _created_at(data, time_created)
             if created is None or created <= 0:
                 continue
             if message_id in legacy_ids:
@@ -490,7 +512,7 @@ def _month_bounds(now, anchor_ms):
         day = min(anchor.day, calendar.monthrange(year, month)[1])
         return datetime(
             year, month, day,
-            anchor.hour, anchor.minute, anchor.second,
+            anchor.hour, anchor.minute, anchor.second, anchor.microsecond,
             tzinfo=timezone.utc,
         )
 

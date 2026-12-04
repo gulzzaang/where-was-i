@@ -446,8 +446,8 @@ class OpenCodeGoUsageTests(UsageTestBase):
                 },
             )
 
-        # 5시간 창 안: now - 30분(단, 월요일 00:30 UTC 이전이면 주 시작 10초 뒤)
-        t_5h = max(now - timedelta(minutes=30), week_start + timedelta(seconds=10))
+        # 5시간 창 안: now - 30분(단, 월요일 00:30 UTC 이전이면 주 시작)
+        t_5h = max(now - timedelta(minutes=30), week_start)
         db_rows = [
             # 월 구간 이전 anchor 기록 (50달러지만 현재 월 구간에는 포함되지 않는다)
             sm_row("m-anchor", anchor, 50.0),

@@ -1,10 +1,11 @@
-// CLI 사용량 — CodexBar CLI(codexbar usage --json)가 모은 값을 상태줄 한 줄로 보여 준다.
-// CodexBar 앱 설정에서 켠 제공자만 나온다. 5분마다, 클릭하면 바로 다시 읽는다.
+// CLI 사용량 — 저장소의 usage.py 가 모은 값(CodexBar 와 같은 JSON 모양)을 상태줄 한 줄로 보여 준다.
+// 이 맥에 있고 쓴 기록이 있는 CLI 만 나온다. 5분마다, 클릭하면 바로 다시 읽는다.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, theme } from "herdr";
 
-const CLI = "/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI";
+// 설치 때 __WWI_PMAP__ 가 저장소의 pmap.py 경로로 바뀐다 — usage.py 는 같은 폴더에 있다
+const USAGE = "__WWI_PMAP__".replace(/pmap\.py$/, "usage.py");
 const NAMES = { claude: "Claude", codex: "Codex", antigravity: "agy", opencodego: "OpenCode", opencode: "OpenCode", gemini: "Gemini", copilot: "Copilot" };
 const HIDE = new Set(["copilot"]);
 // agy 는 창 두 개가 모델 묶음이다(primary = Gemini, secondary = Claude·GPT).
@@ -39,7 +40,7 @@ export default class CliUsage extends View {
     this.busy = true; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await exec(CLI, ["usage", "--json", "--no-color"], { timeout: 90000 });
+        const r = await exec("python3", [USAGE], { timeout: 60000 });
         const list = JSON.parse(r.stdout || "[]");
         this.rows = (Array.isArray(list) ? list : []).filter((p) => !HIDE.has(p.provider)).map((p) => {
           const u = p.usage || {};
@@ -58,10 +59,9 @@ export default class CliUsage extends View {
           return { name: NAMES[p.provider] || p.provider, parts, error: p.error ? String(p.error.message || p.error) : "" };
         });
         this.err = this.rows.length ? "" : (r.stderr || "값 없음").trim().slice(0, 200);
-        if (!this.rows.length && /not found|No such file|ENOENT/i.test(this.err)) this.err = "CodexBar 앱이 없어 사용량을 못 읽음";
-        this.at = new Date();
+                this.at = new Date();
       } catch (e) {
-        this.err = /not found|No such file|ENOENT/i.test(String(e)) ? "CodexBar 앱이 없어 사용량을 못 읽음" : String(e).slice(0, 200);
+        this.err = String(e).slice(0, 200);
       }
       this.busy = false;
       cx.notify();
@@ -91,7 +91,7 @@ export default class CliUsage extends View {
       row.child(item);
     }
     const age = this.at ? Math.round((Date.now() - this.at) / 60000) : null;
-    row.tooltip(`${age ? age + "분 전" : "방금"} 읽음 · 클릭하면 다시 읽습니다 · 값은 CodexBar 가 가져옵니다`);
+    row.tooltip(`${age ? age + "분 전" : "방금"} 읽음 · 클릭하면 다시 읽습니다 · 값은 where-was-i usage.py 가 각 CLI 에서 직접 가져옵니다`);
     return this.busy ? row.child(div().text_color(t.dim).child("↻")) : row;
   }
 }

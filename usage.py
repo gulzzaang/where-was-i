@@ -11,7 +11,6 @@ CodexBar `usage --json` 과 같은 모양의 JSON 배열을 stdout 으로 낸다
 from __future__ import annotations
 
 import argparse
-import calendar
 import json
 import math
 import os
@@ -22,8 +21,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+from urllib.parse import quote
 
 HOME = os.path.expanduser("~")
 PROVIDERS = ("codex", "claude", "antigravity", "opencodego")
@@ -91,14 +93,6 @@ def _child_env():
     env = dict(os.environ)
     env["PATH"] = _search_path()
     return env
-
-
-def _percent(used, limit):
-    """한도 대비 사용률(%) — 0~100 으로 자르고 소수 한 자리로 맞춘다."""
-    if not (limit > 0) or not math.isfinite(used):
-        return 0
-    value = max(0.0, min(100.0, used / limit * 100.0))
-    return round(value, 1)
 
 
 # ── codex: app-server JSON-RPC ──────────────────────────────────────────────
@@ -378,21 +372,25 @@ def collect_antigravity():
     }
 
 
-# ── opencodego: 로컬 sqlite ────────────────────────────────────────────────
+# ── opencodego: opencode.ai API ─────────────────────────────────────────────
 
-OPENCODE_LIMITS = {"5h": 12.0, "week": 30.0, "month": 60.0}
+OPENCODE_USAGE_URL = "https://opencode.ai/zen/go/v1/usage"
+OPENCODE_EXPIRED_MSG = "opencode 로그인이 만료됨 — opencode 를 한 번 쓰면 갱신됩니다"
+OPENCODE_UNREADABLE_MSG = "opencode 로그인 정보를 읽지 못함"
+OPENCODE_MISSING_USAGE_MSG = "OpenCode Go 응답에 사용량이 없음"
+
+OPENCODE_CREDENTIAL_SQL = """
+SELECT integration_id, value FROM credential
+WHERE active = 1 AND integration_id IN ('opencode-go', 'opencode')
+ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END
+LIMIT 1
+"""
 
 
 def _opencode_db_path():
-    return os.path.join(HOME, ".local", "share", "opencode", "opencode.db")
-
-
-def _json_object(text):
-    try:
-        value = json.loads(text)
-    except (TypeError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    base = xdg if xdg and os.path.isabs(xdg) else os.path.join(HOME, ".local", "share")
+    return os.path.join(base, "opencode", "opencode.db")
 
 
 def _number(value):
@@ -404,195 +402,141 @@ def _number(value):
     return None
 
 
-def _created_at(data, fallback):
-    """data.time.created → float, 없거나 time 이 객체가 아니면 fallback(time_created)."""
-    raw = data.get("time")
-    created = _number(raw.get("created")) if isinstance(raw, dict) else None
-    if created is None:
-        created = _number(fallback)
-    return created
+def _valid_opencode_token(value):
+    """비어 있거나 공백 · 제어문자가 든 키는 거른다."""
+    if not isinstance(value, str) or not value:
+        return False
+    for ch in value:
+        code = ord(ch)
+        if ch.isspace() or code < 0x20 or 0x7F <= code <= 0x9F:
+            return False
+    return True
 
 
-def _tables(conn):
-    return {
-        row[0]
-        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-
-
-def _opencode_rows(conn):
-    """opencode-go assistant 메시지의 (created_ms, cost) 를 옛 표 · 새 표에서 모은다."""
-    tables = _tables(conn)
-    rows = []
-    legacy_ids = set()
-
-    if "message" in tables:
-        messages = []
-        for message_id, time_created, data_raw in conn.execute(
-            "SELECT id, time_created, data FROM message"
-        ):
-            data = _json_object(data_raw)
-            if not data:
-                continue
-            if data.get("providerID") != "opencode-go" or data.get("role") != "assistant":
-                continue
-            created = _created_at(data, time_created)
-            cost = _number(data.get("cost"))
-            messages.append((message_id, created, cost))
-
-        if "part" in tables and messages:
-            # 대상 메시지의 part 만 읽는다 — 무관한 행의 data 를 파싱하지 않는다.
-            parts = {}
-            message_ids = list({message_id for message_id, _created, _cost in messages})
-            for start in range(0, len(message_ids), 500):
-                chunk = message_ids[start:start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                for message_id, time_created, data_raw in conn.execute(
-                    f"SELECT message_id, time_created, data FROM part WHERE message_id IN ({placeholders})",
-                    chunk,
-                ):
-                    if isinstance(data_raw, str) and data_raw.startswith(('{"type":"tool",', '{"type":"text",')):
-                        continue
-                    data = _json_object(data_raw)
-                    if not data or data.get("type") != "step-finish":
-                        continue
-                    cost = _number(data.get("cost"))
-                    if cost is None:
-                        continue
-                    created = _created_at(data, time_created)
-                    parts.setdefault(message_id, []).append((created, cost))
-
-            for message_id, created, cost in messages:
-                message_parts = parts.get(message_id)
-                if message_parts:
-                    for part_created, part_cost in message_parts:
-                        use_created = created if part_created is None else part_created
-                        if use_created is not None and use_created > 0 and part_cost >= 0:
-                            rows.append((use_created, part_cost))
-                            legacy_ids.add(message_id)
-                elif cost is not None and created is not None and created > 0 and cost >= 0:
-                    rows.append((created, cost))
-                    legacy_ids.add(message_id)
-        else:
-            for message_id, created, cost in messages:
-                if cost is not None and created is not None and created > 0 and cost >= 0:
-                    rows.append((created, cost))
-                    legacy_ids.add(message_id)
-
-    if "session_message" in tables:
-        for message_id, mtype, time_created, data_raw in conn.execute(
-            "SELECT id, type, time_created, data FROM session_message"
-        ):
-            if mtype not in ("assistant", "compaction"):
-                continue
-            data = _json_object(data_raw)
-            if not data:
-                continue
-            model = data.get("model")
-            if not isinstance(model, dict) or model.get("providerID") != "opencode-go":
-                continue
-            cost = _number(data.get("cost"))
-            if cost is None or cost < 0:
-                continue
-            created = _created_at(data, time_created)
-            if created is None or created <= 0:
-                continue
-            if message_id in legacy_ids:
-                continue
-            rows.append((created, cost))
-
-    return rows
-
-
-def _month_bounds(now, anchor_ms):
-    """anchor 의 일 · 시각을 매달 반복한 한 달 구간(UTC)."""
-    anchor = datetime.fromtimestamp(anchor_ms / 1000.0, timezone.utc)
-
-    def anchored(year, month):
-        day = min(anchor.day, calendar.monthrange(year, month)[1])
-        return datetime(
-            year, month, day,
-            anchor.hour, anchor.minute, anchor.second, anchor.microsecond,
-            tzinfo=timezone.utc,
-        )
-
-    year, month = now.year, now.month
-    start = anchored(year, month)
-    if start > now:
-        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
-        start = anchored(year, month)
-    end_year, end_month = (year, month + 1) if month < 12 else (year + 1, 1)
-    return start, anchored(end_year, end_month)
-
-
-def _start_of_utc_week(now):
-    monday = now - timedelta(days=now.weekday())
-    return monday.replace(hour=0, minute=0, second=0, microsecond=0)
-
-
-def collect_opencodego():
-    """`~/.local/share/opencode/opencode.db` 를 읽기 전용으로 열어 cost 를 모은다."""
+def _opencode_token():
+    """opencode.db 를 읽기 전용으로 열어 활성 로그인 키를 꺼낸다(없으면 None)."""
     path = _opencode_db_path()
     if not os.path.exists(path):
         return None
-    from urllib.parse import quote
 
     try:
         conn = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True)
-    except sqlite3.Error as exc:
-        raise UsageError(f"OpenCode Go 사용량 db 를 열지 못했습니다 ({_one_line(exc)})")
+    except sqlite3.Error:
+        raise RuntimeError(OPENCODE_UNREADABLE_MSG) from None
+
     try:
         conn.execute("PRAGMA busy_timeout = 250")
-        rows = _opencode_rows(conn)
-    except sqlite3.Error as exc:
-        raise UsageError(f"OpenCode Go 사용량 db 를 읽지 못했습니다 ({_one_line(exc)})")
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'credential'"
+        ).fetchone()
+        if not has_table:
+            return None
+        row = conn.execute(OPENCODE_CREDENTIAL_SQL).fetchone()
+    except sqlite3.Error:
+        raise RuntimeError(OPENCODE_UNREADABLE_MSG) from None
     finally:
         conn.close()
 
-    if not rows:
+    if row is None:
         return None
 
-    now = datetime.now(timezone.utc)
-    now_ms = int(now.timestamp() * 1000)
-    five_ms = 5 * 60 * 60 * 1000
-    session_start = now_ms - five_ms
+    try:
+        data = json.loads(row[1])
+    except (TypeError, ValueError):
+        raise RuntimeError(OPENCODE_UNREADABLE_MSG) from None
+    if not isinstance(data, dict):
+        raise RuntimeError(OPENCODE_UNREADABLE_MSG)
 
-    week_start = _start_of_utc_week(now)
-    week_end = week_start + timedelta(days=7)
-    week_start_ms = int(week_start.timestamp() * 1000)
-    week_end_ms = int(week_end.timestamp() * 1000)
-
-    anchor_ms = min(created for created, _cost in rows)
-    month_start, month_end = _month_bounds(now, anchor_ms)
-    month_start_ms = int(month_start.timestamp() * 1000)
-    month_end_ms = int(month_end.timestamp() * 1000)
-
-    session_cost = 0.0
-    week_cost = 0.0
-    month_cost = 0.0
-    oldest_session = None
-    for created, cost in rows:
-        if session_start <= created < now_ms:
-            session_cost += cost
-            oldest_session = created if oldest_session is None else min(oldest_session, created)
-        if week_start_ms <= created < week_end_ms:
-            week_cost += cost
-        if month_start_ms <= created < month_end_ms:
-            month_cost += cost
-
-    if oldest_session is not None:
-        session_resets = _iso_from_epoch((oldest_session + five_ms) / 1000.0)
+    cred_type = data.get("type")
+    if cred_type == "key":
+        token = data.get("key")
+    elif cred_type == "oauth":
+        expires_raw = data.get("expires")
+        if expires_raw is not None:
+            expires_ms = _number(expires_raw)
+            if expires_ms is None:
+                raise RuntimeError(OPENCODE_UNREADABLE_MSG)
+            if expires_ms < time.time() * 1000:
+                raise RuntimeError(OPENCODE_EXPIRED_MSG)
+        token = data.get("access")
     else:
-        session_resets = None
+        raise RuntimeError(OPENCODE_UNREADABLE_MSG)
+
+    if not _valid_opencode_token(token):
+        raise RuntimeError(OPENCODE_UNREADABLE_MSG)
+    return token
+
+
+def _opencode_window(raw, window_minutes):
+    if not isinstance(raw, dict):
+        return None
+    raw_percent = raw.get("percent")
+    percent = _number(raw_percent)
+    if percent is None:
+        return None
+    if isinstance(raw_percent, int) and not isinstance(raw_percent, bool):
+        used = max(0, min(100, raw_percent))
+    else:
+        used = max(0.0, min(100.0, percent))
+    parsed = _parse_iso(raw.get("resetsAt"))
+    resets = _iso(parsed) if parsed else None
+    return _window(used, window_minutes, resets)
+
+
+def collect_opencodego():
+    """opencode.db 의 로그인 키로 opencode.ai API 에서 사용량을 받는다."""
+    token = _opencode_token()
+    if token is None:
+        return None
+
+    req = urllib.request.Request(
+        OPENCODE_USAGE_URL,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "User-Agent": "where-was-i-usage",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        try:
+            exc.close()
+        except Exception:
+            pass
+        if code in (401, 403):
+            raise RuntimeError(OPENCODE_EXPIRED_MSG) from None
+        raise RuntimeError(f"OpenCode Go API 오류 HTTP {code}") from None
+    except Exception:
+        raise RuntimeError("OpenCode Go API 요청에 실패했습니다") from None
+
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise RuntimeError(OPENCODE_MISSING_USAGE_MSG) from None
+
+    usage_obj = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage_obj, dict):
+        raise RuntimeError(OPENCODE_MISSING_USAGE_MSG)
+
+    primary = _opencode_window(usage_obj.get("rolling"), 300)
+    if primary is None:
+        raise RuntimeError(OPENCODE_MISSING_USAGE_MSG)
+    secondary = _opencode_window(usage_obj.get("weekly"), 10080)
+    tertiary = _opencode_window(usage_obj.get("monthly"), 43200)
 
     return {
         "provider": "opencodego",
-        "source": "local",
+        "source": "api",
         "usage": {
-            "primary": _window(_percent(session_cost, OPENCODE_LIMITS["5h"]), 300, session_resets),
-            "secondary": _window(_percent(week_cost, OPENCODE_LIMITS["week"]), 10080, _iso(week_end)),
-            "tertiary": _window(_percent(month_cost, OPENCODE_LIMITS["month"]), 43200, _iso(month_end)),
-            "updatedAt": _iso(now),
+            "primary": primary,
+            "secondary": secondary,
+            "tertiary": tertiary,
+            "updatedAt": _iso(datetime.now(timezone.utc)),
         },
     }
 

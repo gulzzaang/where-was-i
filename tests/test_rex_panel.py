@@ -407,6 +407,15 @@ class RexPanelInteractionTests(unittest.TestCase):
         lines3, _ = wwi_rex.render(state, 80, 40)
         self.assertIn("따라가는 중", strip_ansi(lines3[0]))
 
+    def test_follow_selects_session_of_focused_block(self):
+        state = self._two_session_state()
+        state["ui"]["sel"] = "s-2"
+        state["ui"]["follow"] = True
+        state["focus_block"] = "block:1"  # where 의 s-1 칸
+
+        wwi_rex.render(state, 80, 40)
+        self.assertEqual(state["ui"]["sel"], "s-1")
+
     def test_g_key_on_session_without_rex_block_sets_exact_msg(self):
         state = self._two_session_state()
         state["ui"]["sel"] = "s-2"  # s-2 는 where 에 없음

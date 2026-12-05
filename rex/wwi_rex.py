@@ -189,6 +189,7 @@ def _picked(state, order):
         ui["idx"] = order.index(ui["sel"])
     elif order:
         ui["idx"] = min(ui.get("idx") or 0, len(order) - 1)
+        ui["sel"] = order[ui["idx"]]
 
 
 # ── 카드 ─────────────────────────────────────────────────────────────────
@@ -196,12 +197,12 @@ def _card_head(cur, color, mark, name, here, agent, right, cols):
     """둥근 카드 첫 줄. 폭은 정확히 cols."""
     suffix_w = (w(right) + 3) if right else 2
     tail_plain = (" " + here if here else "") + (" " + agent if agent else "")
-    budget = cols - 2 - suffix_w - 1 - 2 - w(tail_plain)
+    budget = cols - 6 - w(cur) - suffix_w - w(tail_plain)
     tail_ok = True
     if budget < 2:
         tail_plain = ""
         tail_ok = False
-        budget = cols - 2 - suffix_w - 1 - 2
+        budget = cols - 6 - w(cur) - suffix_w
     name = cut(name, max(1, budget))
     head = f"{color}╭ {X}{cur}{color}{mark}{X} {B}{name}{X}"
     if here and tail_ok:
@@ -302,7 +303,6 @@ def _detail(state, sid, m, cols):
                 break
             shown += 1
             key = c.get("key") or f"{ph.get('name')}-{shown}"
-            who = ", ".join(h.get("name") or h.get("kind") or "" for h in c.get("helpers") or [] if not c.get("direct"))
             line = f"   {MARK.get(c.get('state'), '·')} " + cut(clean(c.get("title")), cols - 22) + f"  {D}{c.get('time', '')}{X}"
             out.append((line, ("card", key)))
             if key not in cards:
@@ -503,6 +503,8 @@ def handle_mouse(state, button, row):
         ui["open"] = True
         if sid in (state.get("where") or {}):
             ui["jump"] = sid
+        else:
+            ui["msg"] = NO_REX_MSG
     else:
         ui["open"] = (not ui.get("open")) if sid == prev else True
     order = ui.get("order") or []

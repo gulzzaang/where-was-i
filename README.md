@@ -46,6 +46,22 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 - 카드 아래 「대화 N개」를 누르면 그 작업에 묶인 대화(내 말 · 바로 앞 AI 물음 · 알아들은 것 · 한 일 · 끝에 한 말)가 최근 것부터 펼쳐진다. 지시 카드를 누르면 전체 글.
 - 머리의 「다음 · …」 줄: 세션이 세워 둔 남은 일 중 다음 차례. 「지나온 길」 끝의 「앞으로 N」 칩을 누르면(또는 `herdr-app do where-was-i.ahead`) 남은 일 목록이 나온다. 꼬리표 「할 일 목록에서」는 AI 가 적은 상태 그대로, 「계획서에서 · 끝남은 짐작」 · 「계획 모드에서 · 끝남은 짐작」은 서브에이전트 · 커밋 · 체크박스로 끝났는지 짐작한 것이다.
 
+## Rex 에서 쓰기
+
+herdr 없이 Rex(터미널 멀티플렉서)만 쓰는 사람을 위한 오른쪽 터미널 패널이다. 설치하면 Rex 에서 오른쪽 칸에 where was i 가 뜬다.
+
+```bash
+python3 ~/.where-was-i/scripts/rex_setup.py install
+```
+
+- **⌘⇧I**: 오른쪽 패널 열기 · 닫기. 명령 팔레트에서 「where was i」로도 된다.
+- 세션 줄을 클릭하면 펼치고, 같은 줄을 다시 클릭하면 접는다. 다른 줄을 더블클릭하면 그 세션이 떠 있는 Rex 칸으로 간다.
+- 휠로 스크롤하고, ↑↓ · j k 로 세션을 고르고, Enter 로 펼치고 접고, g 로 그 칸으로 가고, f 로 따라가기를 다시 켜고, q 로 닫는다.
+- 맨 윗줄이 「따라가는 중」이면 Rex 에서 포커스된 칸의 세션을 따라간다. 마우스나 키로 다른 세션을 고르면 「고정」이 되고, f 로 돌아온다.
+- 사용량은 1분마다, 세션은 5초마다 새로 읽는다.
+- Rex 칸이 없는 세션(herdr 등 다른 곳에서 연 세션)은 고를 수는 있지만 그 칸으로 이동하지는 못한다.
+- 지우기: `python3 ~/.where-was-i/scripts/rex_setup.py uninstall` (init.lua 의 블록만 빼고 Lua 파일은 휴지통으로. Claude 훅은 herdr 패널과 같이 쓰므로 `herdr_setup.py uninstall` 이 걷는다.)
+
 ## 뒤에서 도는 CLI
 
 Claude 세션이 백그라운드로 띄운 `relay.py` · `agy -p` · `opencode run` · `codex exec`/`codex` 도 서브에이전트처럼 카드로 따라간다. 훅이 Bash 명령 글자로 CLI 를 알아보고, pmap 이 프로세스 표로 살아 있는지 확인해 짝짓는다.

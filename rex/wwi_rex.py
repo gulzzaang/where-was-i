@@ -344,6 +344,8 @@ def render(state, cols, rows):
 
     follow = ui.get("follow", True)
     add(f"{B}where was i{X} {D}· {X}" + (f"{BL}따라가는 중{X}" if follow else f"{D}고정{X}"))
+    if ui.get("msg"):
+        add(f"{Y}{ui['msg']}{X}")
     add(D + "─" * cols + X)
     add(f"{B}사용량{X}")
     for line in usage_lines(state.get("usage") or []):
@@ -370,18 +372,22 @@ def render(state, cols, rows):
             else:
                 for line, hit in _card(state, sess, m, key, cols, col, here, picked):
                     add(line, hit)
+            # 펼친 상세는 고른 세션 바로 아래에 (칸이 낮아도 스크롤 없이 보이게)
+            if picked and ui.get("open"):
+                for line, hit in _detail(state, sel, m or (state.get("maps") or {}).get(sel), cols):
+                    add(line, hit)
         add("")
-
-    if ui.get("open") and sel:
-        for line, hit in _detail(state, sel, (state.get("maps") or {}).get(sel), cols):
-            add(line, hit)
-
-    if ui.get("msg"):
-        add(f"{Y}{ui['msg']}{X}")
 
     max_scroll = max(0, len(body) - (rows - 1))
     ui["scroll_max"] = max_scroll
     scroll = max(0, min(int(ui.get("scroll") or 0), max_scroll))
+    opened = (sel, bool(ui.get("open")))
+    if ui.get("open") and sel and ui.get("_opened") != opened:
+        # 새로 펼치면 그 세션 첫 줄을 화면 위쪽으로 올린다
+        rows_for = [i for i, (_line, hit) in enumerate(body) if hit == ("session", sel)]
+        if rows_for:
+            scroll = max(0, min(rows_for[0] - 1, max_scroll))
+    ui["_opened"] = opened
     if ui.get("scroll_to_sel") and sel:
         rows_for = [i for i, (_line, hit) in enumerate(body) if hit == ("session", sel)]
         if rows_for:

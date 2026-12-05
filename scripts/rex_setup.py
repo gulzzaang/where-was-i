@@ -36,7 +36,7 @@ local WWI_PANEL = {PANEL}
 rex.action{
   name = "wwi_toggle",
   title = "where was i 패널 열기 · 닫기",
-  keywords = { "where was i", "wwi", "패널" },
+  keywords = "where was i wwi 패널",
   run = function(ctx, args)
     local anchor = ctx.block_id
     local r, err = rex.session.list_blocks{}

@@ -84,6 +84,7 @@ def write_session_meta(sid, data, ended=False, force_pid=False):
         cur = {}
 
     term = os.environ.get("HC_TERMINAL_ID") or cur.get("terminal") or None
+    rex_block = os.environ.get("REX_BLOCK") or cur.get("rex_block") or None
     tr = data.get("transcript_path") or cur.get("transcript_path") or None
     cwd = data.get("cwd") or cur.get("cwd") or ""
     pid = cur.get("pid")
@@ -98,6 +99,7 @@ def write_session_meta(sid, data, ended=False, force_pid=False):
         "transcript_path": tr,
         "cwd": cwd,
         "terminal": term,
+        "rex_block": rex_block,
         "pid": pid,
         "started_at": cur.get("started_at") or now_iso(),
         "updated_at": now_t,

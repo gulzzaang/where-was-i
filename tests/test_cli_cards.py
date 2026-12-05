@@ -212,6 +212,14 @@ class CliCardsTests(unittest.TestCase):
         st2 = pmap.relay_status(str(run))
         self.assertTrue(st2["ended"])
 
+    def test_act_tense_round_trip(self):
+        self.assertEqual(pmap.codex_act("npm install"), "명령 실행")
+        self.assertEqual(pmap.present("명령 실행"), "명령 실행 중")
+        self.assertEqual(pmap.present("테스트 실행"), "테스트 실행 중")
+        self.assertEqual(pmap.present("pmap.py 고침"), "pmap.py 고치는 중")
+        self.assertEqual(pmap.past("명령 실행 중"), "명령 실행")
+        self.assertEqual(pmap.past("테스트 실행 중"), "테스트 실행")
+
     def test_cli_label_format(self):
         self.assertEqual(pmap.cli_label({"kind": "relay"}, "구현 중"), "relay 에 맡김 · 구현 중")
         self.assertEqual(

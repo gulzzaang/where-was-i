@@ -291,7 +291,7 @@ def summarize_tool_input(tool, inp):
             info["edit"] = True
             info["act"] = "파일 고치는 중"
         else:
-            info["act"] = "명령 돌리는 중"
+            info["act"] = "명령 실행 중"
         # 권한 확인 안내에 쓸 짧은 명령 앞부분(환경변수/토큰 대입은 제외)
         first_cmd = re.sub(r"\s+", " ", c.strip().splitlines()[0] if c.strip() else "")
         tokens = [tok for tok in first_cmd.split("&&")[0].split("|")[0].split() if "=" not in tok]

@@ -68,8 +68,14 @@ def clean_md(s, n=420):
     return t if len(t) <= n else t[: n - 1] + "…"
 
 
+def present(act):
+    """끝난 동작 이름을 진행 중 문구로 바꾼다(past 의 반대)."""
+    s = str(act).replace("고침", "고치는 중").replace("돌림", "돌리는 중").replace("읽음", "읽는 중").replace("씀", "쓰는 중")
+    return re.sub(r"실행$", "실행 중", s)
+
+
 def past(now):
-    return (str(now).replace("돌리는 중", "돌림").replace("고치는 중", "고침").replace("쓰는 중", "씀")
+    return (str(now).replace("돌리는 중", "돌림").replace("실행 중", "실행").replace("고치는 중", "고침").replace("쓰는 중", "씀")
             .replace("읽는 중", "읽음").replace("커밋하는 중", "커밋").replace("보고하고 끝냄", "보고"))
 
 
@@ -1237,7 +1243,7 @@ def scan_lines(lines, ev=None):
                             ev["impl"] = ev["impl"] or ts
                         ev["now"] = "파일 고치는 중"
                     else:
-                        ev["now"] = "명령 돌리는 중"
+                        ev["now"] = "명령 실행 중"
                 elif name in ("Read", "Grep", "Glob"):
                     ev["now"] = "코드 읽는 중"
                 elif name == "SubagentHandback":
@@ -2053,7 +2059,7 @@ def codex_act(cmd):
         return "테스트 실행"
     if re.match(r"(sed -n|cat |rg |grep |ls|find |head |tail |nl )", c):
         return "코드 읽음"
-    return "명령 돌림"
+    return "명령 실행"
 
 
 def build_codex_map(path, alive):
@@ -2115,7 +2121,7 @@ def build_codex_map(path, alive):
         running = tn["state"] == "working" and alive
         acts = tn["acts"][-6:]
         if running:
-            cells = [[past(a[1]), "done", hm(a[0]), "기록"] for a in acts[:-1]] + ([[acts[-1][1].replace("고침", "고치는 중").replace("돌림", "돌리는 중").replace("읽음", "읽는 중"), "working", hm(acts[-1][0]), "기록"]] if acts else [["생각하는 중", "working", "", "기록"]])
+            cells = [[past(a[1]), "done", hm(a[0]), "기록"] for a in acts[:-1]] + ([[present(acts[-1][1]), "working", hm(acts[-1][0]), "기록"]] if acts else [["생각하는 중", "working", "", "기록"]])
         else:
             cells = [[a[1], "done", hm(a[0]), "기록"] for a in acts] or [["답", "done", hm(tn["end"]), "기록"]]
         ans = clean_md(tn["answer"], 600)
@@ -2237,7 +2243,7 @@ def _turns_to_map(agent_key, agent_label, session_key, transcript, model_label, 
         acts = (tn.get("acts") or [])[-6:]
         if running:
             cells = [[past(a[1]), "done", hm(a[0]), "기록"] for a in acts[:-1]] + (
-                [[acts[-1][1].replace("고침", "고치는 중").replace("돌림", "돌리는 중").replace("읽음", "읽는 중").replace("씀", "쓰는 중"),
+                [[present(acts[-1][1]),
                   "working", hm(acts[-1][0]), "기록"]] if acts else [["생각하는 중", "working", "", "기록"]])
         else:
             cells = [[a[1], "done", hm(a[0]), "기록"] for a in acts] or [["답", "done", hm(tn.get("end")), "기록"]]
@@ -2432,7 +2438,7 @@ def build_antigravity_map(path, alive, sid=""):
                         elif re.search(r"\b(sed -i|apply_patch|cat\s*>)", cmd):
                             act = "파일 고침"
                         else:
-                            act = "명령 돌림"
+                            act = "명령 실행"
                     elif tname in ("read_file", "view_file", "grep_search", "find_by_name", "list_dir", "view_file_outline", "view_code_item"):
                         act = "코드 읽음"
                     elif tname in ("search_web", "read_url_content"):
@@ -2690,7 +2696,7 @@ def build_opencode_map(db_path, oc_sid, alive):
                         elif re.search(r"\b(sed -i|apply_patch|cat\s*>)", cmd):
                             act = "파일 고침"
                         else:
-                            act = "명령 돌림"
+                            act = "명령 실행"
                     elif tname in ("edit", "write", "patch", "apply_patch", "multiedit"):
                         p = str(inp.get("filePath") or inp.get("file_path") or inp.get("path") or "")
                         base = os.path.basename(p)
@@ -2846,7 +2852,7 @@ def _copilot_tool_act(tname, args, cur):
             return "테스트 실행", "test"
         if re.search(r"\b(sed -i|apply_patch|cat\s*>)", cmd):
             return "파일 고침", ""
-        return "명령 돌림", ""
+        return "명령 실행", ""
     if tl in ("edit", "write", "create", "str_replace_editor", "replace_string_in_file", "create_file", "apply_patch"):
         p = str(args.get("path") or args.get("file_path") or args.get("filePath") or "")
         base = os.path.basename(p)

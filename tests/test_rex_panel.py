@@ -1802,3 +1802,17 @@ class PureFunctionsNoSubprocessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AiTitleTest(unittest.TestCase):
+    def test_ai_title_reads_last_title_and_titled_skips_named(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as f:
+            f.write('{"type":"ai-title","aiTitle":"옛 제목"}\n{"type":"ai-title","aiTitle":"새 \\"제목\\""}\n')
+        try:
+            self.assertEqual(wwi_rex.ai_title(f.name), '새 "제목"')
+            maps = {"a": {"transcript": f.name}, "b": {"transcript": f.name}}
+            out = wwi_rex._titled([{"session": "a", "name": "yurip-08"}, {"session": "b", "name": "내 이름", "named": True}], maps)
+            self.assertEqual([x["name"] for x in out], ['새 "제목"', "내 이름"])
+        finally:
+            os.unlink(f.name)

@@ -1162,6 +1162,41 @@ def _tab_windows(state):
     return {bid: (wid, labels.get(wid, "")) for bid, wid in wins.items()}
 
 
+_TITLES = {}
+
+
+def ai_title(path):
+    """대화 기록 끝쪽에서 Claude 가 지은 제목(aiTitle)을 찾는다. 파일이 바뀔 때만 다시 읽는다."""
+    try:
+        mt = os.path.getmtime(path)
+    except (OSError, TypeError):
+        return ""
+    hit = _TITLES.get(path)
+    if hit and hit[0] == mt:
+        return hit[1]
+    title = hit[1] if hit else ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 1_000_000))
+            found = re.findall(rb'"aiTitle":"((?:[^"\\]|\\.)*)"', f.read())
+        if found:
+            title = json.loads(b'"' + found[-1] + b'"')
+    except Exception:
+        pass
+    _TITLES[path] = (mt, title)
+    return title
+
+
+def _titled(sessions, maps):
+    """탭 이름용 — 이름을 직접 짓지 않은 세션은 Claude 가 지은 제목을 쓴다."""
+    out = []
+    for s in sessions:
+        t = "" if s.get("named") else ai_title((maps.get(s.get("session")) or {}).get("transcript"))
+        out.append(dict(s, name=t) if t else s)
+    return out
+
+
 def maps_loop(state):
     cache = state.setdefault("map_cache", {})
     ours = state.setdefault("tab_labels", {})
@@ -1196,10 +1231,11 @@ def maps_loop(state):
         with _LABELS_LOCK:
             if state.get("closing"):
                 return
-            changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
+            titled = _titled(sessions, maps)
+            changes = plan_labels(titled, state.get("where") or {}, _tab_windows(state), ours)
             if relocate or changes:
                 state["window_labels"] = window_labels()
-                changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
+                changes = plan_labels(titled, state.get("where") or {}, _tab_windows(state), ours)
                 apply_labels(changes, ours, state["window_labels"])
                 if any(not lb for _, lb in changes):
                     # 비워 Rex 기본 이름으로 돌아간 창만 실제 이름을 다시 읽는다(apply_labels 가

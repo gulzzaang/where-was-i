@@ -1398,5 +1398,407 @@ class RexPanelOpenWatchTests(unittest.TestCase):
         self.assertEqual(state["ui"]["msg"], "탭을 열지 못했습니다")
 
 
+class PlanMapsTests(unittest.TestCase):
+    def _sess(self, sid, status="idle", updated=10000, name=None, agent="claude"):
+        return {
+            "session": sid,
+            "name": name or sid,
+            "status": status,
+            "updated": updated,
+            "agent": agent,
+        }
+
+    def test_selected_session_5s_and_20s_and_updated_rules(self):
+        now = 10000
+        # 캐시가 없으면 1시간 넘은 idle 이어도 고른 세션은 읽는다
+        old_idle = [self._sess("s-1", status="idle", updated=now - 7200)]
+        self.assertEqual(list(wwi_rex.plan_maps(old_idle, {}, "s-1", now)), ["s-1"])
+
+        # updated 가 바뀌면 5초 안 지났어도 바로 읽는다
+        s_idle = [self._sess("s-1", status="idle", updated=now - 10)]
+        cache_changed = {"s-1": {"updated": now - 20, "at": now - 1, "busy_helpers": False}}
+        self.assertEqual(list(wwi_rex.plan_maps(s_idle, cache_changed, "s-1", now)), ["s-1"])
+
+        # busy / blocked 고른 세션: 5초 미만은 건너뛰고 5초 이상이면 읽는다
+        for st in ("busy", "blocked"):
+            with self.subTest(status=st):
+                ss = [self._sess("s-1", status=st, updated=now - 30)]
+                c_4s = {"s-1": {"updated": now - 30, "at": now - 4, "busy_helpers": False}}
+                c_5s = {"s-1": {"updated": now - 30, "at": now - 5, "busy_helpers": False}}
+                self.assertEqual(list(wwi_rex.plan_maps(ss, c_4s, "s-1", now)), [])
+                self.assertEqual(list(wwi_rex.plan_maps(ss, c_5s, "s-1", now)), ["s-1"])
+
+        # idle 이어도 busy_helpers 가 참이면 5초 규칙을 따른다
+        ss_idle = [self._sess("s-1", status="idle", updated=now - 30)]
+        c_helper_4s = {"s-1": {"updated": now - 30, "at": now - 4, "busy_helpers": True}}
+        c_helper_5s = {"s-1": {"updated": now - 30, "at": now - 5, "busy_helpers": True}}
+        self.assertEqual(list(wwi_rex.plan_maps(ss_idle, c_helper_4s, "s-1", now)), [])
+        self.assertEqual(list(wwi_rex.plan_maps(ss_idle, c_helper_5s, "s-1", now)), ["s-1"])
+
+        # idle 이고 busy_helpers 도 거짓이면 20초 미만은 건너뛰고 20초 이상이면 읽는다
+        c_idle_5s = {"s-1": {"updated": now - 30, "at": now - 5, "busy_helpers": False}}
+        c_idle_19s = {"s-1": {"updated": now - 30, "at": now - 19, "busy_helpers": False}}
+        c_idle_20s = {"s-1": {"updated": now - 30, "at": now - 20, "busy_helpers": False}}
+        self.assertEqual(list(wwi_rex.plan_maps(ss_idle, c_idle_5s, "s-1", now)), [])
+        self.assertEqual(list(wwi_rex.plan_maps(ss_idle, c_idle_19s, "s-1", now)), [])
+        self.assertEqual(list(wwi_rex.plan_maps(ss_idle, c_idle_20s, "s-1", now)), ["s-1"])
+
+    def test_other_sessions_only_read_on_miss_or_updated_change(self):
+        now = 10000
+        sessions = [
+            self._sess("s-sel", status="idle", updated=now - 10),
+            self._sess("s-busy-same", status="busy", updated=now - 20),
+            self._sess("s-blocked-same", status="blocked", updated=now - 25),
+            self._sess("s-changed", status="idle", updated=now - 15),
+            self._sess("s-new-busy", status="busy", updated=now - 30),
+            self._sess("s-new-idle", status="idle", updated=now - 1000),
+        ]
+        cache = {
+            "s-sel": {"updated": now - 10, "at": now - 3, "busy_helpers": False},
+            "s-busy-same": {"updated": now - 20, "at": now - 500, "busy_helpers": True},
+            "s-blocked-same": {"updated": now - 25, "at": now - 500, "busy_helpers": False},
+            "s-changed": {"updated": now - 100, "at": now - 2, "busy_helpers": False},
+        }
+        got = list(wwi_rex.plan_maps(sessions, cache, "s-sel", now))
+        self.assertEqual(set(got), {"s-changed", "s-new-busy", "s-new-idle"})
+        self.assertEqual(len(got), 3)
+
+    def test_other_sessions_skip_idle_older_than_1h_and_cap_at_8(self):
+        now = 10000
+        sessions = [
+            self._sess("s-old-idle", status="idle", updated=now - 4000),
+            self._sess("s-old-busy", status="busy", updated=now - 4000),
+            self._sess("s-fresh-idle", status="idle", updated=now - 1800),
+        ]
+        got = list(wwi_rex.plan_maps(sessions, {}, None, now))
+        self.assertNotIn("s-old-idle", got)
+        self.assertEqual(set(got), {"s-old-busy", "s-fresh-idle"})
+
+        # 최근 updated 순 8개까지만 읽는다(정렬되지 않은 입력 포함)
+        ten = [self._sess(f"s-{i}", status="busy", updated=now - (10 - i) * 10) for i in range(10)]
+        got_ten = list(wwi_rex.plan_maps(ten, {}, None, now))
+        self.assertEqual(len(got_ten), 8)
+        self.assertEqual(set(got_ten), {f"s-{i}" for i in range(2, 10)})
+        self.assertNotIn("s-0", got_ten)
+        self.assertNotIn("s-1", got_ten)
+
+
+class NeedLocateTests(unittest.TestCase):
+    """need_locate(state, sessions, now) 테스트.
+
+    state 는 마지막 찾기 시각 `locate_at`, 이전에 본 목록 `sessions`, 알고 있는 칸 `blocks`,
+    지금 포커스 칸 `focus_block` 을 사용한다.
+    """
+
+    def _state(self, locate_at=1000, sessions=None, blocks=None, focus_block="block:1", where=None):
+        sessions = sessions if sessions is not None else [
+            {"session": "s-1", "name": "세션1", "status": "busy", "updated": 1000},
+        ]
+        blocks = blocks if blocks is not None else {"block:1": ("rs-1", "block:1")}
+        where = where if where is not None else {"s-1": ("rs-1", "block:1")}
+        st = {
+            "sessions": sessions,
+            "pids": {},
+            "blocks": blocks,
+            "where": where,
+            "focus_block": focus_block,
+        }
+        if locate_at is not None:
+            st["locate_at"] = locate_at
+        return st
+
+    def test_false_when_under_30s_no_new_session_and_known_focus(self):
+        st = self._state(locate_at=1000, focus_block="block:1")
+        sessions = [{"session": "s-1", "name": "세션1", "status": "busy", "updated": 1020}]
+        self.assertFalse(wwi_rex.need_locate(st, sessions, 1029))
+
+        st_none_focus = self._state(locate_at=1000, focus_block=None)
+        self.assertFalse(wwi_rex.need_locate(st_none_focus, sessions, 1010))
+
+        # 이미 list 에서 본 적 있는 Rex 밖 세션은 새 세션이 아니므로 거짓
+        herdr_sessions = [
+            {"session": "s-1", "name": "세션1", "status": "busy", "updated": 1000},
+            {"session": "s-herdr", "name": "외부세션", "status": "idle", "updated": 990},
+        ]
+        st_herdr = self._state(locate_at=1000, sessions=herdr_sessions, where={"s-1": ("rs-1", "block:1")})
+        self.assertFalse(wwi_rex.need_locate(st_herdr, herdr_sessions, 1005))
+
+    def test_true_when_never_located_or_30s_elapsed(self):
+        st_fresh = self._state(locate_at=None, sessions=[], blocks={}, where={}, focus_block=None)
+        self.assertTrue(wwi_rex.need_locate(st_fresh, [], 1000))
+
+        st = self._state(locate_at=1000)
+        sessions = [{"session": "s-1", "name": "세션1", "status": "busy", "updated": 1020}]
+        self.assertTrue(wwi_rex.need_locate(st, sessions, 1030))
+        self.assertTrue(wwi_rex.need_locate(st, sessions, 1050))
+
+    def test_true_when_new_session_appears_in_list(self):
+        st = self._state(locate_at=1000)
+        sessions = [
+            {"session": "s-1", "name": "세션1", "status": "busy", "updated": 1000},
+            {"session": "s-new", "name": "새세션", "status": "busy", "updated": 1005},
+        ]
+        self.assertTrue(wwi_rex.need_locate(st, sessions, 1005))
+
+    def test_true_when_focus_block_is_unknown(self):
+        st = self._state(
+            locate_at=1000,
+            blocks={"block:1": ("rs-1", "block:1")},
+            focus_block="block:unknown",
+        )
+        self.assertTrue(wwi_rex.need_locate(st, st["sessions"], 1005))
+
+
+class PlanLabelsTests(unittest.TestCase):
+    def _sess(self, sid, name, status, agent="claude", updated=1000):
+        return {"session": sid, "name": name, "status": status, "agent": agent, "updated": updated}
+
+    def test_priority_blocked_over_busy_over_idle_in_same_window(self):
+        sessions = [
+            self._sess("s-idle", "쉬는작업", "idle"),
+            self._sess("s-busy", "일하는작업", "busy"),
+            self._sess("s-blocked", "막힌작업", "blocked"),
+            self._sess("s-idle2", "쉬는작업2", "idle"),
+            self._sess("s-busy2", "일하는작업2", "busy"),
+            self._sess("s-unmapped", "외부작업", "blocked"),
+        ]
+        where = {
+            "s-idle": ("rs-1", "b-1"),
+            "s-busy": ("rs-1", "b-2"),
+            "s-blocked": ("rs-1", "b-3"),
+            "s-idle2": ("rs-1", "b-4"),
+            "s-busy2": ("rs-1", "b-5"),
+        }
+        windows = {
+            "b-1": ("w-1", "Window 1"),
+            "b-2": ("w-1", "Window 1"),
+            "b-3": ("w-1", "Window 1"),
+            "b-4": ("w-2", "Window 2"),
+            "b-5": ("w-2", "Window 2"),
+        }
+        got = dict(wwi_rex.plan_labels(sessions, where, windows, {}))
+        self.assertEqual(
+            got,
+            {
+                "w-1": "? 허락 기다림 · 막힌작업",
+                "w-2": "▶ 작업 중 · 일하는작업2",
+            },
+        )
+
+    def test_preserves_human_assigned_window_names(self):
+        sessions = [
+            self._sess("s-1", "작업1", "blocked"),
+            self._sess("s-2", "작업2", "busy"),
+            self._sess("s-3", "작업3", "blocked"),
+            self._sess("s-4", "작업4", "idle"),
+        ]
+        where = {
+            "s-1": ("rs-1", "b-1"),
+            "s-2": ("rs-1", "b-2"),
+            "s-3": ("rs-1", "b-3"),
+            "s-4": ("rs-1", "b-4"),
+        }
+        windows = {
+            "b-1": ("w-1", "내 작업실"),
+            "b-2": ("w-2", "Window2"),
+            "b-3": ("w-3", "사람이 바꾼 이름"),
+            "b-4": ("w-4", "직접 붙인 이름"),
+        }
+        # w-3, w-4 는 ours 에 있더라도 현재 창 이름이 우리가 붙인 이름과 다르면 건드리지 않는다
+        ours = {
+            "w-3": "▶ 작업 중 · 작업3",
+            "w-4": "▶ 작업 중 · 작업4",
+        }
+        self.assertEqual(list(wwi_rex.plan_labels(sessions, where, windows, ours)), [])
+
+    def test_idle_clears_only_ours_and_unchanged_label_returns_empty(self):
+        sessions = [
+            self._sess("s-idle-not-ours", "안건드림", "idle"),
+            self._sess("s-idle-ours", "되돌릴작업", "idle"),
+            self._sess("s-same", "그대로", "busy"),
+            self._sess("s-upgrade", "승격", "blocked"),
+        ]
+        where = {
+            "s-idle-not-ours": ("rs-1", "b-1"),
+            "s-idle-ours": ("rs-1", "b-2"),
+            "s-same": ("rs-1", "b-3"),
+            "s-upgrade": ("rs-1", "b-4"),
+        }
+        windows = {
+            "b-1": ("w-1", "Window 1"),
+            "b-2": ("w-2", "▶ 작업 중 · 되돌릴작업"),
+            "b-3": ("w-3", "▶ 작업 중 · 그대로"),
+            "b-4": ("w-4", "▶ 작업 중 · 승격"),
+        }
+        ours = {
+            "w-2": "▶ 작업 중 · 되돌릴작업",
+            "w-3": "▶ 작업 중 · 그대로",
+            "w-4": "▶ 작업 중 · 승격",
+        }
+        got = dict(wwi_rex.plan_labels(sessions, where, windows, ours))
+        self.assertEqual(
+            got,
+            {
+                "w-2": "",
+                "w-4": "? 허락 기다림 · 승격",
+            },
+        )
+
+        # 이미 같은 label 하나만 있으면 빈 목록을 돌려준다
+        same_only = wwi_rex.plan_labels(
+            [self._sess("s-same", "그대로", "busy")],
+            {"s-same": ("rs-1", "b-3")},
+            {"b-3": ("w-3", "▶ 작업 중 · 그대로")},
+            {"w-3": "▶ 작업 중 · 그대로"},
+        )
+        self.assertEqual(list(same_only), [])
+
+    def test_truncates_name_over_24_chars_with_ellipsis(self):
+        exact_24_kr = "가" * 24
+        exact_24_en = "a" * 24
+        long_30 = "긴세션이름테스트용문자열스물네글자넘어가는긴이름입니다추가됨"
+        self.assertEqual(len(long_30), 30)
+
+        sessions = [
+            self._sess("s-kr24", exact_24_kr, "busy"),
+            self._sess("s-en24", exact_24_en, "busy"),
+            self._sess("s-long-busy", long_30, "busy"),
+            self._sess("s-long-blocked", long_30, "blocked"),
+        ]
+        where = {
+            "s-kr24": ("rs-1", "b-1"),
+            "s-en24": ("rs-1", "b-2"),
+            "s-long-busy": ("rs-1", "b-3"),
+            "s-long-blocked": ("rs-1", "b-4"),
+        }
+        windows = {
+            "b-1": ("w-1", "Window 1"),
+            "b-2": ("w-2", "Window 2"),
+            "b-3": ("w-3", "Window 3"),
+            "b-4": ("w-4", "Window 4"),
+        }
+        got = dict(wwi_rex.plan_labels(sessions, where, windows, {}))
+
+        self.assertEqual(got["w-1"], f"▶ 작업 중 · {exact_24_kr}")
+        self.assertEqual(got["w-2"], f"▶ 작업 중 · {exact_24_en}")
+
+        busy_prefix = "▶ 작업 중 · "
+        self.assertTrue(got["w-3"].startswith(busy_prefix))
+        trimmed_busy = got["w-3"][len(busy_prefix):]
+        self.assertTrue(trimmed_busy.endswith("…"))
+        self.assertLessEqual(len(trimmed_busy), 25)
+        self.assertGreaterEqual(len(trimmed_busy), 24)
+        self.assertTrue(long_30.startswith(trimmed_busy[:-1]))
+
+        blocked_prefix = "? 허락 기다림 · "
+        self.assertTrue(got["w-4"].startswith(blocked_prefix))
+        trimmed_blocked = got["w-4"][len(blocked_prefix):]
+        self.assertTrue(trimmed_blocked.endswith("…"))
+        self.assertLessEqual(len(trimmed_blocked), 25)
+        self.assertTrue(long_30.startswith(trimmed_blocked[:-1]))
+
+
+class RexLocationsSkipProcessTests(unittest.TestCase):
+    def test_zero_process_calls_when_all_sessions_match_rex_block(self):
+        sessions = [
+            {"session": "s-1", "name": "세션1", "status": "busy", "updated": 1000},
+            {"session": "s-2", "name": "세션2", "status": "idle", "updated": 990},
+        ]
+        meta_by_sid = {
+            "s-1": {"rex_block": "block:1", "pid": 1001},
+            "s-2": {"rex_block": "block:2", "pid": 1002},
+        }
+        calls = []
+
+        def fake_rexj(*args):
+            calls.append(args)
+            if args == ("ls",):
+                return {"sessions": [{"session_id": "rs-1"}]}
+            if args == ("block", "ls", "-s", "rs-1"):
+                return {
+                    "blocks": [
+                        {"block_id": "block:1", "flavor": "terminal.shell", "placement": "placed", "window_id": "w-1"},
+                        {"block_id": "block:2", "flavor": "terminal.shell", "placement": "placed", "window_id": "w-2"},
+                        {"block_id": "block:other", "flavor": "terminal.shell", "placement": "placed", "window_id": "w-3"},
+                    ]
+                }
+            return {}
+
+        with patch.object(wwi_rex, "rexj", side_effect=fake_rexj), \
+                patch.object(wwi_rex, "session_meta", side_effect=lambda sid: meta_by_sid.get(sid, {})):
+            res = wwi_rex.rex_locations(sessions)
+
+        _pids, blocks = res[0], res[1]
+        self.assertEqual(blocks.get("block:1"), ("rs-1", "block:1"))
+        self.assertEqual(blocks.get("block:2"), ("rs-1", "block:2"))
+        proc_calls = [c for c in calls if c[:2] == ("block", "call")]
+        self.assertEqual(proc_calls, [], f"모든 세션이 rex_block 으로 짝이 맞는데 process 를 부름: {proc_calls}")
+
+    def test_skips_process_only_for_rex_block_matched_blocks(self):
+        sessions = [
+            {"session": "s-1", "name": "세션1", "status": "busy", "updated": 1000},
+            {"session": "s-2", "name": "세션2", "status": "busy", "updated": 990},
+        ]
+        meta_by_sid = {
+            "s-1": {"rex_block": "block:1", "pid": 1001},
+            "s-2": {"pid": 2002},
+        }
+        calls = []
+
+        def fake_rexj(*args):
+            calls.append(args)
+            if args == ("ls",):
+                return {"sessions": [{"session_id": "rs-1"}]}
+            if args == ("block", "ls", "-s", "rs-1"):
+                return {
+                    "blocks": [
+                        {"block_id": "block:1", "flavor": "terminal.shell", "placement": "placed", "window_id": "w-1"},
+                        {"block_id": "block:2", "flavor": "terminal.shell", "placement": "placed", "window_id": "w-2"},
+                    ]
+                }
+            if args == ("block", "call", "-b", "block:2", "process"):
+                return {"foreground": {"pid": 2002}, "ancestors": []}
+            return {}
+
+        with patch.object(wwi_rex, "rexj", side_effect=fake_rexj), \
+                patch.object(wwi_rex, "session_meta", side_effect=lambda sid: meta_by_sid.get(sid, {})):
+            res = wwi_rex.rex_locations(sessions)
+
+        pids, blocks = res[0], res[1]
+        self.assertEqual(blocks.get("block:1"), ("rs-1", "block:1"))
+        self.assertEqual(pids.get(2002), ("rs-1", "block:2"))
+        proc_calls = [c for c in calls if c[:2] == ("block", "call")]
+        self.assertNotIn(("block", "call", "-b", "block:1", "process"), proc_calls)
+        self.assertIn(("block", "call", "-b", "block:2", "process"), proc_calls)
+
+
+class PureFunctionsNoSubprocessTests(unittest.TestCase):
+    def test_pure_functions_do_not_call_subprocess_or_rex(self):
+        now = 10000
+        sessions = [{"session": "s-1", "name": "세션1", "status": "busy", "agent": "claude", "updated": now}]
+        where = {"s-1": ("rs-1", "block:1")}
+        windows = {"block:1": ("w-1", "Window 1")}
+        state = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working")},
+            where=where,
+            ui={"sel": "s-1", "open": True},
+        )
+        state["blocks"] = {"block:1": ("rs-1", "block:1")}
+        state["locate_at"] = now
+        state["focus_block"] = "block:1"
+
+        with patch("subprocess.run", side_effect=AssertionError("subprocess.run 호출 금지")), \
+                patch.object(wwi_rex, "rexj", side_effect=AssertionError("rexj 호출 금지")):
+            wwi_rex.plan_maps(sessions, {}, "s-1", now)
+            wwi_rex.need_locate(state, sessions, now + 5)
+            wwi_rex.plan_labels(sessions, where, windows, {})
+            lines, hits = wwi_rex.render(state, 80, 40)
+            self.assertTrue(lines)
+            wwi_rex.handle_key(state, "g")
+            row = next(iter(hits))
+            wwi_rex.handle_mouse(state, 0, row + 1)
+
+
 if __name__ == "__main__":
     unittest.main()

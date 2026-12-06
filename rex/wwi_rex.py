@@ -231,7 +231,14 @@ def _card(state, sess, m, key, cols, color, here, selected):
     sid = sess.get("session")
     name = sess.get("name") or "-"
     agent = sess.get("agent") or "claude"
-    cards = [c for ph in (m.get("phases") or []) for c in (ph.get("cards") or [])]
+    ui = state.get("ui") or {}
+    phases = m.get("phases") or []
+    if ui.get("sel") == sid and phases:
+        pi = (max(0, min(int(ui.get("phase") or 0), len(phases) - 1))
+              if ui.get("_phase_sid") == sid else len(phases) - 1)
+        cards = phases[pi].get("cards") or []
+    else:
+        cards = [c for ph in phases for c in (ph.get("cards") or [])]
     last = cards[-1] if cards else {}
     rows = []
     if m.get("asked"):
@@ -271,49 +278,281 @@ def _idle(state, sess, m, cols, here, selected):
 
 
 # ── 상세 ─────────────────────────────────────────────────────────────────
+def _take(s, n):
+    """보이는 폭 n 칸까지 자른 (앞부분, 나머지)."""
+    out, used = "", 0
+    for ch in s or "":
+        cw = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        if used + cw > n:
+            break
+        out += ch
+        used += cw
+    return out, (s or "")[len(out):]
+
+
+def _wrap_hard(text, first, rest, max_lines=2):
+    """한 줄 폭에 맞춰 최대 max_lines 줄로 나눈다. 넘치면 마지막 줄 끝에 …."""
+    text = (text or "").replace("\n", " ").replace("\r", " ").strip()
+    out = []
+    avail = max(1, first)
+    while text:
+        if w(text) <= avail:
+            out.append(text)
+            text = ""
+            break
+        if len(out) == max_lines - 1:
+            chunk, _ = _take(text, max(0, avail - 1))
+            out.append(chunk + "…")
+            text = ""
+            break
+        chunk, text = _take(text, avail)
+        out.append(chunk)
+        avail = max(1, rest)
+    return out
+
+
+def _card_key(pi, ci, card):
+    return card.get("key") or f"{pi}-{ci}"
+
+
+def _can_watch(card, m):
+    """herdr canWatch 와 같은 규칙: cli.watch 가 있거나, 대화 기록 + agent_id 맡김이 있거나."""
+    cli = card.get("cli")
+    if cli:
+        return bool(cli.get("watch"))
+    if not (m or {}).get("transcript"):
+        return False
+    helpers = card.get("helpers") or []
+    if not helpers:
+        return False
+    return helpers[0].get("kind") != "세션" and any(h.get("agent_id") for h in helpers)
+
+
+def _box_top(mark, mark_plain, title, right, right_plain, cols):
+    inner = max(4, cols - 4)
+    if right_plain and inner - 2 - (w(right_plain) + 1) < 1:
+        right, right_plain = "", ""
+    budget = inner - 2 - (w(right_plain) + 1 if right_plain else 0)
+    title = cut(clean(title), max(1, budget))
+    used = 2 + w(title) + (1 + w(right_plain) if right_plain else 0)
+    fill = " " * max(0, inner - used)
+    return (f"{D}╭{X} " + mark + " " + f"{B}{title}{X}" + fill
+            + ((" " + right) if right_plain else "") + f" {D}╮{X}")
+
+
+def _box_body(raw, plain, cols):
+    inner = max(1, cols - 4)
+    fill = " " * max(0, inner - w(plain))
+    return f"{D}│{X} {raw}{fill} {D}│{X}"
+
+
+def _box_bottom(cols):
+    return D + "╰" + "─" * max(1, cols - 2) + "╯" + X
+
+
+def _cells_line(cells, cols):
+    """cells 이름을 ▰이름 으로 잇는다. 넘치면 앞을 잘라 … 로 시작한다."""
+    segs = []
+    for name, state, _time, _guess in _cells(cells):
+        if not name:
+            continue
+        color = G if state == "done" else BL if state == "working" else D
+        segs.append((f"▰{name}", color))
+    if not segs:
+        return None
+    inner = max(1, cols - 4)
+    kept, used = [], 0
+    for label, color in reversed(segs):
+        if used + w(label) <= inner:
+            kept.insert(0, (label, color))
+            used += w(label)
+        else:
+            break
+    prefix = ""
+    if len(kept) < len(segs):
+        prefix = "…"
+        while kept and used + 1 > inner:
+            used -= w(kept.pop(0)[0])
+        if not kept:
+            label, color = segs[-1]
+            label = cut(label, max(1, inner - 1))
+            kept = [(label, color)]
+            used = w(label)
+    raw = (D + prefix + X if prefix else "") + "".join(color + label + X for label, color in kept)
+    plain = prefix + "".join(label for label, color in kept)
+    return raw, plain
+
+
+def _helper_line(card, m, cols):
+    helpers = card.get("helpers") or []
+    left = ""
+    if helpers and helpers[0].get("kind") != "세션":
+        kind = helpers[0].get("kind") or ""
+        model = helpers[0].get("model") or ""
+        left = f"{kind} · {model}" if model else kind
+        if len(helpers) > 1:
+            left += f" 외 {len(helpers) - 1}"
+    watch = _can_watch(card, m)
+    right = "[탭으로 보기]" if watch else ""
+    if not left and not right:
+        return None
+    inner = max(1, cols - 4)
+    if right:
+        budget = max(1, inner - w(right) - 1)
+        shown = cut(left, budget) if left else ""
+        fill = " " * max(0, inner - w(shown) - 1 - w(right))
+        raw = (D + shown + X if shown else "") + fill + " " + BL + right + X
+        plain = shown + fill + " " + right
+    else:
+        shown = cut(left, inner)
+        fill = " " * max(0, inner - w(shown))
+        raw = D + shown + fill + X
+        plain = shown + fill
+    return raw, plain, watch
+
+
+def _detail_card(state, card, key, m, cols):
+    ui = state["ui"]
+    out = []
+    working = card.get("state") == "working"
+    mark = (BL + "●" + X) if working else (G + "✓" + X)
+    mark_plain = "●" if working else "✓"
+    cli = card.get("cli") or {}
+    right_plain = (("뒤에서 " if cli.get("bg") else "") + (card.get("time") or "")).strip()
+    right = (D + right_plain + X) if right_plain else ""
+    out.append((_box_top(mark, mark_plain, card.get("title"), right, right_plain, cols), ("card", key)))
+
+    if working:
+        helpers = card.get("helpers") or []
+        now = card.get("now_text") or ""
+        if not now:
+            h = next((x for x in helpers if x.get("state") == "working"), helpers[0] if helpers else {})
+            now = h.get("now") or ""
+        if now:
+            shown = cut(now, max(1, cols - 4))
+            out.append((_box_body(G + "지금" + X + " · " + shown, "지금 · " + shown, cols), ("card", key)))
+    else:
+        for line in _wrap_hard(clean(card.get("done_text")), cols - 4, cols - 4, 2):
+            if line:
+                out.append((_box_body(line, line, cols), ("card", key)))
+
+    cells = _cells_line(card.get("cells"), cols)
+    if cells:
+        out.append((_box_body(cells[0], cells[1], cols), ("card", key)))
+
+    helper = _helper_line(card, m, cols)
+    if helper:
+        raw, plain, watch = helper
+        out.append((_box_body(raw, plain, cols), ("watch", key) if watch else ("card", key)))
+    out.append((_box_bottom(cols), ("card", key)))
+
+    if key in (ui.get("open_cards") or set()):
+        for name, cstate, ctime, _guess in _cells(card.get("cells")):
+            out.append((f"     {MARK.get(cstate, '·')} {cut(name, cols - 14)}  {D}{ctime}{X}", None))
+        for h in card.get("helpers") or []:
+            bits = [h.get("name") or h.get("kind") or "", h.get("model") or "", h.get("now") or ""]
+            out.append((f"     {D}맡김 {cut(' · '.join(x for x in bits if x), cols - 10)}{X}", None))
+
+    turns = card.get("turns") or []
+    if turns:
+        opened = ui.get("open_conv") or set()
+        co = key in opened
+        last = turns[-1]
+        said = clean(last.get("said"))
+        tail = f"  {'⌄' if co else '›'} 대화 {len(turns)}개"
+        if not co:
+            tail += f"  마지막 「{said[:24]}{'…' if len(said) > 24 else ''}」"
+        out.append((D + tail + X, ("conv", key)))
+        if co:
+            for tn in reversed(turns):
+                said = clean(tn.get("said"))
+                lastv = clean(tn.get("last"))
+                p1 = f"    {tn.get('time', '')} 나: "
+                p2 = "         답: "
+                out.append((p1 + cut(said, max(1, cols - w(p1))), None))
+                out.append((p2 + cut(lastv, max(1, cols - w(p2))), None))
+    return out
+
+
 def _detail(state, sid, m, cols):
     ui = state["ui"]
     where = state.get("where") or {}
     sess = next((x for x in (state.get("sessions") or []) if x.get("session") == sid), {})
-    out = [(D + "═" * cols + X, None)]
-    out.append((f"{BL}{B}▼ {sess.get('name') or sid}{X} {D}{(m or {}).get('cwd', '')}{X}", None))
+    phases = (m or {}).get("phases") or []
+    if ui.get("_phase_sid") != sid:
+        ui["_phase_sid"] = sid
+        ui["phase"] = len(phases) - 1 if phases else 0
+    elif phases:
+        ui["phase"] = max(0, min(int(ui.get("phase") or 0), len(phases) - 1))
+    pi = int(ui.get("phase") or 0)
+    phase = phases[pi] if 0 <= pi < len(phases) else {}
+
+    name = sess.get("name") or sid or ""
+    head = f"━━ {name} "
+    if w(head) > cols:
+        head = f"━━ {cut(name, max(1, cols - 3))} "
+    out = [(B + head + "━" * max(0, cols - w(head)) + X, None)]
+
+    if not m:
+        out.append(("  " + D + "읽는 중…" + X, None))
+        return out
+
+    status = "쉬는 중" if m.get("status") == "idle" else "기다리는 중" if (m.get("status") == "blocked" or m.get("asked")) else "작업 중"
+    out.append((f"  {D}{status} · {m.get('days')}일째 · 서브에이전트 {m.get('helpers')}{X}", None))
+
     if sid in where:
         out.append((f"  {BL}[ ↗ 이 세션 칸으로 가기 ]{X}  {D}클릭 · g 키 · 줄 더블클릭{X}", ("jump", sid)))
     else:
         out.append((f"  {D}Rex 밖(herdr 등)에서 열린 세션이라 이동할 칸이 없습니다{X}", None))
-    if not m:
-        return out + [(D + "  읽는 중…" + X, None), ("", None)]
-    meta = f"시작 {m.get('started')} · {m.get('days')}일째 · 서브에이전트 {m.get('helpers')}"
-    out.append(("  " + D + meta + X, None))
-    for n in m.get("now") or []:
-        out.append((f"  {G}지금{X}  " + cut(f"{n.get('name')} — {n.get('now')}", cols - 8), None))
+
+    done, total = int(phase.get("done") or 0), int(phase.get("total") or 0)
+    n = min(total, max(1, cols - 12))
+    done_n = round(done / total * n) if total else 0
+    out.append((f"  {G}{'█' * done_n}{X}{D}{'░' * (n - done_n)}{X} {done}/{total}"
+                + (" 끝" if total and done == total else ""), None))
+
+    if m.get("last_words"):
+        at = m.get('last_words_at', '')
+        prefix = f"  마지막 말 {at}  "
+        lines = _wrap_hard(m["last_words"], max(1, cols - w(prefix)), max(1, cols - 2), 2)
+        for i, line in enumerate(lines):
+            if i == 0:
+                out.append((D + prefix + line + X, None))
+            else:
+                out.append((D + "  " + line + X, None))
+
+    for now in m.get("now") or []:
+        out.append((f"  {G}지금{X}  " + cut(f"{now.get('name')} — {now.get('now')}", cols - 8), None))
     if m.get("ahead"):
         out.append((f"  {BL}다음{X}  " + cut(str(m["ahead"]), cols - 8), None))
-    if m.get("last_words"):
-        out.append((f"  {D}마지막 말 {m.get('last_words_at', '')}{X}  " + cut(m["last_words"], cols - 18), None))
+
     out.append(("", None))
     out.append((f"{B}지나온 길{X}  {D}최근 것부터{X}", None))
-    cards = ui.get("open_cards") or set()
-    shown = 0
-    for ph in reversed(m.get("phases") or []):
-        out.append((f" {MARK.get(ph.get('state'), '·')} {B}{ph.get('name')}{X} {D}{ph.get('done')}/{ph.get('total')} · {ph.get('date', '')}{X}"
-                    + (f"  {D}{cut(ph.get('goal'), cols - 30)}{X}" if ph.get("goal") else ""), None))
-        for c in reversed(ph.get("cards") or []):
-            if shown >= 8:
-                break
-            shown += 1
-            key = c.get("key") or f"{ph.get('name')}-{shown}"
-            line = f"   {MARK.get(c.get('state'), '·')} " + cut(clean(c.get("title")), cols - 22) + f"  {D}{c.get('time', '')}{X}"
-            out.append((line, ("card", key)))
-            if key not in cards:
-                continue
-            for name, cstate, ctime, _guess in _cells(c.get("cells")):
-                out.append((f"     {MARK.get(cstate, '·')} {cut(name, cols - 14)}  {D}{ctime}{X}", None))
-            for h in c.get("helpers") or []:
-                bits = [h.get("name") or h.get("kind") or "", h.get("model") or "", h.get("now") or ""]
-                out.append((f"     {D}맡김 {cut(' · '.join(x for x in bits if x), cols - 10)}{X}", None))
-        if shown >= 8:
+
+    # 단계 칩 한 줄: 최근 것부터 들어가는 만큼만
+    chips, chip_w = [], 0
+    for i in range(len(phases) - 1, -1, -1):
+        ph = phases[i]
+        label = f"[{MARK.get(ph.get('state'), '·')} {ph.get('date', '')} {ph.get('name', '')}]"
+        add_w = w(strip_ansi(label)) + (1 if chips else 0)
+        if chip_w + add_w > cols:
             break
+        chips.insert(0, (i, label))
+        chip_w += add_w
+    if chips:
+        raw = " ".join((BL if i == pi else "") + label + (X if i == pi else "") for i, label in chips)
+        out.append((raw, ("phase", chips[0][0])))
+
+    cards = (phase.get("cards") or [])
+    for ci in range(len(cards) - 1, -1, -1):
+        if len(cards) - 1 - ci >= 8:
+            break
+        card = cards[ci]
+        out.extend(_detail_card(state, card, _card_key(pi, ci, card), m, cols))
+
+    source = m.get("source")
+    label = "훅 + 대화 기록" if source == "hook+log" else "OpenCode 기록에서 읽음" if source == "db" else "대화 기록에서 읽음"
+    out.append((f"  {D}{label} · {m.get('built', '')}{X}", None))
     out.append(("", None))
     return out
 
@@ -324,8 +563,9 @@ def render(state, cols, rows):
     cols = max(10, int(cols))
     rows = max(3, int(rows))
     ui = state.setdefault("ui", {})
-    ui.setdefault("open", False)
+    ui.setdefault("open", True)
     ui.setdefault("open_cards", set())
+    ui.setdefault("open_conv", set())
     ui.setdefault("scroll", 0)
     ui.setdefault("follow", True)
     ui.setdefault("msg", "")
@@ -491,6 +731,22 @@ def handle_mouse(state, button, row):
     if kind == "card":
         _toggle_card(ui, val)
         return
+    if kind == "conv":
+        conv = ui.get("open_conv")
+        if not isinstance(conv, set):
+            conv = set(conv or set())
+            ui["open_conv"] = conv
+        if val in conv:
+            conv.remove(val)
+        else:
+            conv.add(val)
+        return
+    if kind == "phase":
+        ui["phase"] = val
+        return
+    if kind == "watch":
+        ui["watch"] = val
+        return
     if kind == "jump":
         ui["jump"] = val
         return
@@ -608,6 +864,51 @@ def jump(state, sid):
         ui["msg"] = "이동 실패 · " + str(e)[:80]
 
 
+def _find_card(m, key):
+    for pi, ph in enumerate((m or {}).get("phases") or []):
+        for ci, card in enumerate(ph.get("cards") or []):
+            if _card_key(pi, ci, card) == key:
+                return card
+    return None
+
+
+def open_watch(state, sid, key):
+    """카드를 볼 탭을 연다. 같은 이름의 창이 있으면 그 창으로 간다(herdr openWatch 와 같다)."""
+    ui = state["ui"]
+    m = (state.get("maps") or {}).get(sid) or {}
+    card = _find_card(m, key)
+    ui["msg"] = ""
+    if not card:
+        ui["msg"] = "탭을 열지 못했습니다"
+        return
+
+    cli = card.get("cli") or {}
+    watch = cli.get("watch") if cli else None
+    if watch:
+        argv = list(watch.get("argv") or [])
+        name = watch.get("name") or card.get("title") or key
+    else:
+        helpers = card.get("helpers") or []
+        one = helpers[0] if len(helpers) == 1 else None
+        title = (one.get("name") if one else card.get("title")) or key
+        name = f"서브에이전트 · {title}"[:40]
+        directory = re.sub(r"\.jsonl$", "", str(m.get("transcript") or ""))
+        argv = ["python3", os.path.join(REPO, "watch.py"), "--session-dir", directory, "--title", title]
+        if one and one.get("agent_id"):
+            argv += ["--agent", one["agent_id"]]
+
+    try:
+        ls = subprocess.run(["rex", "window", "ls", "--json"], capture_output=True, text=True, timeout=5)
+        windows = (json.loads(ls.stdout or "{}").get("windows") or []) if ls.returncode == 0 else []
+        found = next((x for x in windows if isinstance(x, dict) and x.get("label") == name), None)
+        cmd = ["rex", "focus", found.get("window_id")] if found else ["rex", "window", "new", name, "--", *argv]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            ui["msg"] = "탭을 열지 못했습니다"
+    except Exception:
+        ui["msg"] = "탭을 열지 못했습니다"
+
+
 def usage_loop(state):
     while True:
         state["usage"] = usage_run() or []
@@ -661,8 +962,8 @@ def main():
         "usage": [],
         "where": {},
         "focus_block": None,
-        "ui": {"sel": sid or None, "open": False, "open_cards": set(), "scroll": 0,
-               "follow": True, "msg": "", "here_sid": sid},
+        "ui": {"sel": sid or None, "open": True, "open_cards": set(), "open_conv": set(),
+               "scroll": 0, "follow": True, "msg": "", "here_sid": sid},
     }
     import select
     import termios
@@ -702,6 +1003,9 @@ def main():
             if state["ui"].get("jump"):
                 target = state["ui"].pop("jump")
                 jump(state, target)
+            if state["ui"].get("watch"):
+                watch_key = state["ui"].pop("watch")
+                open_watch(state, state["ui"].get("sel"), watch_key)
     except KeyboardInterrupt:
         pass
     finally:

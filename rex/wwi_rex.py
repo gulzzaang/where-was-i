@@ -126,6 +126,7 @@ def mins_since(ts):
 
 def clean(t):
     t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t or "")
+    t = re.sub(r"\[([^\]]*)\]\([^)]*$", r"\1…", t)  # 중간에 잘린 링크도 이름만
     return t.replace("\n", " ").strip()
 
 
@@ -363,7 +364,7 @@ def _cells_line(cells, cols):
         if not name:
             continue
         color = G if state == "done" else BL if state == "working" else D
-        segs.append((f"▰{name}", color))
+        segs.append((f"▰{name} ", color))  # 단계 사이를 한 칸 띄운다
     if not segs:
         return None
     inner = max(1, cols - 4)

@@ -7,6 +7,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -808,6 +809,115 @@ def handle_mouse(state, button, row, x=None):
         ui["idx"] = order.index(sid)
 
 
+# ── 다시 읽을지 고르기(순수) ───────────────────────────────────────────────
+def plan_maps(sessions, cache, sel, now):
+    """이번 바퀴에 map 을 다시 읽을 세션 id 목록을 고른다.
+
+    cache 는 {sid: {"updated", "at", "busy_helpers"}} — list 의 updated 와 읽은 시각이다.
+    고른 세션은 5초(일하는 중) · 20초(쉬는 중)마다, 나머지는 updated 가 바뀔 때만 읽는다.
+    """
+    cache = cache or {}
+    sessions = list(sessions or [])
+    by_id = {s.get("session"): s for s in sessions if s.get("session")}
+    todo = []
+
+    chosen = by_id.get(sel)
+    if chosen:
+        c = cache.get(sel)
+        if not c:
+            todo.append(sel)
+        elif c.get("updated") != chosen.get("updated"):
+            todo.append(sel)
+        else:
+            age = now - (c.get("at") or 0)
+            if age >= 20 or ((chosen.get("status") != "idle" or c.get("busy_helpers")) and age >= 5):
+                todo.append(sel)
+
+    ordered = sorted((s for s in sessions if s.get("session") and s.get("session") != sel),
+                     key=lambda s: -(s.get("updated") or 0))
+    for s in ordered[:8]:
+        sid = s.get("session")
+        c = cache.get(sid)
+        if not c:
+            # 쉬는 지 1시간이 넘은 세션은 캐시가 없어도 다시 읽지 않는다
+            if s.get("status") == "idle" and now - (s.get("updated") or 0) > 3600:
+                continue
+            todo.append(sid)
+        elif c.get("updated") != s.get("updated"):
+            todo.append(sid)
+    return todo
+
+
+def need_locate(state, sessions, now):
+    """Rex 칸을 다시 찾아야 하는지. 30초마다 · 새 세션 · 모르는 포커스 칸이면 참."""
+    at = state.get("locate_at")
+    if at is None or now - at >= 30:
+        return True
+    seen = {s.get("session") for s in (state.get("sessions") or [])}
+    if any(s.get("session") not in seen for s in (sessions or [])):
+        return True
+    fb = state.get("focus_block")
+    if fb and fb not in (state.get("blocks") or {}):
+        return True
+    return False
+
+
+LABEL_BLOCKED = "? 허락 기다림 · "
+LABEL_BUSY = "▶ 작업 중 · "
+
+
+def _label_name(name):
+    """탭 이름에 붙일 세션 name. 24자가 넘으면 … 로 자른다."""
+    name = name or "-"
+    return name if len(name) <= 24 else name[:23] + "…"
+
+
+def plan_labels(sessions, where, windows, ours):
+    """창마다 붙일 탭 이름을 고른다. [(window id, 새 label)] — 지금과 같으면 넣지 않는다.
+
+    where 는 {sid: (Rex 세션 id, block id)}, windows 는 {block id: (window id, 지금 label)},
+    ours 는 {window id: 우리가 붙인 label} 이다. 사람이 붙인 이름은 건드리지 않는다.
+    """
+    by_id = {s.get("session"): s for s in (sessions or [])}
+    ours = ours or {}
+
+    # 한 창에 여러 세션이 있으면 가장 급한 것(blocked > busy > idle)을 고른다
+    urgent = {}
+    for sid, loc in (where or {}).items():
+        sess = by_id.get(sid)
+        win = (windows or {}).get((loc or (None, None))[1])
+        if not sess or not win or (sess.get("agent") or "claude") != "claude":
+            continue
+        st = sess.get("status")
+        rank = 2 if st == "blocked" else 1 if st in ("busy", "working") else 0
+        if win[0] not in urgent or rank > urgent[win[0]][0]:
+            urgent[win[0]] = (rank, sess.get("name") or "-")
+
+    current = {}
+    for win in (windows or {}).values():
+        if win:
+            current[win[0]] = win[1]
+
+    out = []
+    for wid, (rank, name) in urgent.items():
+        label = current.get(wid, "")
+        # 기본 이름이거나 우리가 붙인 이름일 때만 바꾼다
+        if not (label.startswith("Window ") or (wid in ours and ours.get(wid) == label)):
+            continue
+        if rank >= 2:
+            want = LABEL_BLOCKED + _label_name(name)
+        elif rank == 1:
+            want = LABEL_BUSY + _label_name(name)
+        else:
+            # idle 로 비우는 것은 우리가 붙인 창만
+            if wid not in ours:
+                continue
+            want = ""
+        if want != label:
+            out.append((wid, want))
+    return out
+
+
 # ── 바깥(프로세스) ────────────────────────────────────────────────────────
 def _json_run(cmd, timeout):
     try:
@@ -835,21 +945,47 @@ def rexj(*a):
     return _json_run(args, 5)
 
 
-def rex_locations():
-    """Rex 칸 → (Rex 세션 id, block id). PID 와 block id 두 갈래로 찾는다."""
-    pids, blocks = {}, {}
+def rex_locations(sessions=None):
+    """Rex 칸 → (pids, blocks, where, wins). PID 와 block id 두 갈래로 찾는다.
+
+    훅 메타의 rex_block 으로 이미 짝이 맞는 block 은 process 를 부르지 않는다.
+    wins 는 {block id: window id} 로, 탭 이름에 쓸 창 정보를 rex_locations 가 이미 부른
+    `rex block ls` 에서 함께 모은다.
+    """
+    sessions = list(sessions or [])
+    metas = {s.get("session"): session_meta(s.get("session")) for s in sessions}
+    matched = {m.get("rex_block") for m in metas.values() if m.get("rex_block")}
+    # rex_block 이 없는 세션이 하나도 없으면 process 로 짝을 찾을 일이 없다
+    need_pid = any(m.get("pid") and not m.get("rex_block") for m in metas.values())
+
+    pids, blocks, wins = {}, {}, {}
     for rs in (rexj("ls") or {}).get("sessions", []):
         rid = rs.get("session_id")
         for b in (rexj("block", "ls", "-s", rid) or {}).get("blocks", []):
             if not b.get("flavor", "").endswith("terminal.shell") or b.get("placement") != "placed":
                 continue
-            loc = (rid, b.get("block_id"))
-            blocks[b.get("block_id")] = loc
-            pr = rexj("block", "call", "-b", b.get("block_id"), "process") or {}
+            bid = b.get("block_id")
+            loc = (rid, bid)
+            blocks[bid] = loc
+            if b.get("window_id"):
+                wins[bid] = b.get("window_id")
+            if bid in matched or not need_pid:
+                continue
+            pr = rexj("block", "call", "-b", bid, "process") or {}
             for p in [pr.get("foreground") or {}] + (pr.get("ancestors") or []):
                 if p.get("pid"):
                     pids[p["pid"]] = loc
-    return pids, blocks
+
+    where = {}
+    for s in sessions[:10]:
+        sid = s.get("session")
+        meta = metas.get(sid) or {}
+        rb = meta.get("rex_block")
+        if rb and rb in blocks:
+            where[sid] = blocks[rb]
+        elif meta.get("pid") in pids:
+            where[sid] = pids[meta["pid"]]
+    return pids, blocks, where, wins
 
 
 def session_meta(sid):
@@ -949,31 +1085,95 @@ def usage_loop(state):
         time.sleep(60)
 
 
+def focus_loop(state):
+    """포커스된 block 만 2초마다 가볍게 확인한다(`rex` 1번)."""
+    while True:
+        try:
+            fb = focused_block()
+            own = os.environ.get("REX_BLOCK")
+            state["focus_block"] = fb if fb != own else None
+        except Exception:
+            pass
+        time.sleep(2)
+
+
+def window_labels():
+    """{window id: 지금 label} — `rex window ls --json`."""
+    rows = (rexj("window", "ls") or {}).get("windows") or []
+    return {x.get("window_id"): x.get("label") or "" for x in rows if isinstance(x, dict)}
+
+
+def _rename_window(wid, label):
+    try:
+        r = subprocess.run(["rex", "window", "rename", wid, label], capture_output=True, text=True, timeout=5)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def apply_labels(changes, ours):
+    """바꿀 탭 이름을 Rex 에 적용하고, 우리가 붙인 이름(ours)을 갱신한다."""
+    for wid, label in changes or []:
+        if not _rename_window(wid, label):
+            continue
+        if label:
+            ours[wid] = label
+        else:
+            ours.pop(wid, None)
+
+
+def restore_labels(state):
+    """패널이 닫힐 때 우리가 붙인 탭 이름을 모두 되돌린다. 실패해도 조용히 넘어간다."""
+    ours = state.get("tab_labels") or {}
+    for wid in list(ours):
+        _rename_window(wid, "")
+    ours.clear()
+
+
+def _tab_windows(state):
+    """plan_labels 에 넘길 windows — 마지막으로 본 window id 와 label 로 만든다."""
+    wins = state.get("block_windows") or {}
+    labels = state.get("window_labels") or {}
+    return {bid: (wid, labels.get(wid, "")) for bid, wid in wins.items()}
+
+
 def maps_loop(state):
+    cache = state.setdefault("map_cache", {})
+    ours = state.setdefault("tab_labels", {})
     while True:
         sessions = run("list") or []
         sessions.sort(key=lambda s: -(s.get("updated") or 0))
-        maps = {}
+        now = time.time()
         sel = (state.get("ui") or {}).get("sel")
-        for s in sessions[:8]:
-            if s.get("session") == sel or s.get("status") != "idle" or time.time() - (s.get("updated") or 0) < 3600:
-                m = run("map", "--session", s.get("session"))
-                if m and not m.get("error"):
-                    maps[s.get("session")] = m
-        pids, blocks = rex_locations()
-        where = {}
-        for s in sessions[:10]:
-            sid = s.get("session")
-            meta = session_meta(sid)
-            rb = meta.get("rex_block")
-            if rb and rb in blocks:
-                where[sid] = blocks[rb]
-            elif meta.get("pid") in pids:
-                where[sid] = pids[meta["pid"]]
-        state["sessions"], state["maps"], state["where"] = sessions, maps, where
-        fb = focused_block()
-        own = os.environ.get("REX_BLOCK")
-        state["focus_block"] = fb if fb != own else None
+
+        for sid in plan_maps(sessions, cache, sel, now):
+            m = run("map", "--session", sid)
+            if m and not m.get("error"):
+                s = next((x for x in sessions if x.get("session") == sid), {})
+                busy = any(n.get("name") != "세션이 직접" for n in (m.get("now") or []))
+                cache[sid] = {"updated": s.get("updated"), "at": now, "busy_helpers": busy, "map": m}
+        live = {s.get("session") for s in sessions}
+        for sid in list(cache):
+            if sid not in live:
+                del cache[sid]
+
+        relocate = need_locate(state, sessions, now)
+        if relocate:
+            pids, blocks, where, wins = rex_locations(sessions)
+            state["pids"], state["blocks"], state["where"] = pids, blocks, where
+            state["block_windows"] = wins
+            state["locate_at"] = now
+
+        maps = {sid: c["map"] for sid, c in cache.items() if c.get("map")}
+        state["sessions"], state["maps"] = sessions, maps
+
+        # 바랄 이름이 바뀌었거나 칸을 다시 찾은 바퀴에만 `rex window ls` 를 부른다
+        changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
+        if relocate or changes:
+            state["window_labels"] = window_labels()
+            changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
+            apply_labels(changes, ours)
+
         time.sleep(5)
 
 
@@ -1006,10 +1206,21 @@ def main():
 
     threading.Thread(target=usage_loop, args=(state,), daemon=True).start()
     threading.Thread(target=maps_loop, args=(state,), daemon=True).start()
+    threading.Thread(target=focus_loop, args=(state,), daemon=True).start()
+
+    def _stop(_signum, _frame):
+        raise SystemExit(0)
+
+    # ⌘⇧I 로 칸이 닫히면 SIGHUP, 종료 요청이면 SIGTERM — finally 에서 이름을 되돌린다
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            signal.signal(sig, _stop)
+
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
     sys.stdout.write("\033[?25l\033[?1000h\033[?1006h")
+    drawn, draw_now, size_now = None, True, None
     try:
         while not state["ui"].get("quit"):
             try:
@@ -1017,8 +1228,13 @@ def main():
                 cols, rows = max(20, size.columns - 1), max(3, size.lines - 1)
             except OSError:
                 cols, rows = 80, 24
+            if (cols, rows) != size_now:
+                size_now, draw_now = (cols, rows), True
             lines, _hits = render(state, cols, rows)
-            _draw(lines)
+            # 같은 화면이면 터미널에 다시 쓰지 않는다(키 · 마우스 · 크기 변경 뒤에는 늘 그린다)
+            if draw_now or lines != drawn:
+                _draw(lines)
+                drawn, draw_now = lines, False
             r, _, _ = select.select([sys.stdin], [], [], 2)
             if not r:
                 continue
@@ -1034,6 +1250,7 @@ def main():
             else:
                 for ch in data:
                     handle_key(state, ch)
+            draw_now = True
             if state["ui"].get("jump"):
                 target = state["ui"].pop("jump")
                 jump(state, target)
@@ -1043,6 +1260,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        restore_labels(state)
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.stdout.write("\033[?1000l\033[?1006l\033[?25h")
         sys.stdout.flush()

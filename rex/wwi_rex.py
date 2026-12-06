@@ -1200,9 +1200,12 @@ def maps_loop(state):
                 state["window_labels"] = window_labels()
                 changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
                 apply_labels(changes, ours, state["window_labels"])
-                if changes:
-                    # 이름을 바꾼 뒤에는 실제 이름을 다시 읽어 둔다(다음 바퀴가 낡은 이름을 보지 않게)
-                    state["window_labels"] = window_labels()
+                if any(not lb for _, lb in changes):
+                    # 비워 Rex 기본 이름으로 돌아간 창만 실제 이름을 다시 읽는다(apply_labels 가
+                    # 나머지는 이미 기록했다). 읽기가 실패해 빈 값이 오면 캐시를 지우지 않는다.
+                    latest = window_labels()
+                    if latest:
+                        state["window_labels"] = latest
 
         time.sleep(5)
 
@@ -1231,7 +1234,6 @@ def main():
     }
     import select
     import termios
-    import threading
     import tty
 
     threading.Thread(target=usage_loop, args=(state,), daemon=True).start()
@@ -1242,7 +1244,7 @@ def main():
 
     def _stop(_signum, _frame):
         # 이름을 되돌리는 중에 시그널이 또 오면 무시한다(복구가 중간에 끊기지 않게)
-        if stopping["on"]:
+        if stopping["on"] or state.get("closing"):
             return
         stopping["on"] = True
         raise SystemExit(0)
@@ -1296,6 +1298,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        # 복구 중에는 뒤따라온 시그널을 무시해 이름 · 터미널 복구가 끝까지 실행되게 한다
+        stopping["on"] = True
         restore_labels(state)
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.stdout.write("\033[?1000l\033[?1006l\033[?25h")

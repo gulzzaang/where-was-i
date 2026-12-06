@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 
@@ -915,6 +916,13 @@ def plan_labels(sessions, where, windows, ours):
             want = ""
         if want != label:
             out.append((wid, want))
+
+    # 세션이 끝나 사라진 창도 우리가 붙인 이름이면 되돌린다
+    for wid, label in current.items():
+        if wid in urgent or wid not in ours:
+            continue
+        if label == ours.get(wid):
+            out.append((wid, ""))
     return out
 
 
@@ -952,13 +960,12 @@ def rex_locations(sessions=None):
     wins 는 {block id: window id} 로, 탭 이름에 쓸 창 정보를 rex_locations 가 이미 부른
     `rex block ls` 에서 함께 모은다.
     """
-    sessions = list(sessions or [])
+    # where 에 쓰는 세션만 훅 메타를 읽는다(11번째부터는 어차피 쓰지 않는다)
+    sessions = list(sessions or [])[:10]
     metas = {s.get("session"): session_meta(s.get("session")) for s in sessions}
-    matched = {m.get("rex_block") for m in metas.values() if m.get("rex_block")}
-    # rex_block 이 없는 세션이 하나도 없으면 process 로 짝을 찾을 일이 없다
-    need_pid = any(m.get("pid") and not m.get("rex_block") for m in metas.values())
 
     pids, blocks, wins = {}, {}, {}
+    found = []
     for rs in (rexj("ls") or {}).get("sessions", []):
         rid = rs.get("session_id")
         for b in (rexj("block", "ls", "-s", rid) or {}).get("blocks", []):
@@ -967,9 +974,16 @@ def rex_locations(sessions=None):
             bid = b.get("block_id")
             loc = (rid, bid)
             blocks[bid] = loc
+            found.append((bid, loc))
             if b.get("window_id"):
                 wins[bid] = b.get("window_id")
-            if bid in matched or not need_pid:
+
+    # rex_block 이 실제 칸과 짝이 맞는 세션은 process 로 PID 를 찾을 필요가 없다
+    need_pid = any(m.get("pid") and m.get("rex_block") not in blocks for m in metas.values())
+    if need_pid:
+        matched = {m.get("rex_block") for m in metas.values() if m.get("rex_block") in blocks}
+        for bid, loc in found:
+            if bid in matched:
                 continue
             pr = rexj("block", "call", "-b", bid, "process") or {}
             for p in [pr.get("foreground") or {}] + (pr.get("ancestors") or []):
@@ -977,7 +991,7 @@ def rex_locations(sessions=None):
                     pids[p["pid"]] = loc
 
     where = {}
-    for s in sessions[:10]:
+    for s in sessions:
         sid = s.get("session")
         meta = metas.get(sid) or {}
         rb = meta.get("rex_block")
@@ -1111,8 +1125,11 @@ def _rename_window(wid, label):
         return False
 
 
-def apply_labels(changes, ours):
-    """바꿀 탭 이름을 Rex 에 적용하고, 우리가 붙인 이름(ours)을 갱신한다."""
+def apply_labels(changes, ours, windows=None):
+    """바꿀 탭 이름을 Rex 에 적용하고, 우리가 붙인 이름(ours)을 갱신한다.
+
+    windows(지금 label 캐시)를 주면 바꾼 창의 label 도 함께 고친다.
+    """
     for wid, label in changes or []:
         if not _rename_window(wid, label):
             continue
@@ -1120,14 +1137,21 @@ def apply_labels(changes, ours):
             ours[wid] = label
         else:
             ours.pop(wid, None)
+        if windows is not None:
+            windows[wid] = label
+
+
+_LABELS_LOCK = threading.Lock()
 
 
 def restore_labels(state):
     """패널이 닫힐 때 우리가 붙인 탭 이름을 모두 되돌린다. 실패해도 조용히 넘어간다."""
-    ours = state.get("tab_labels") or {}
-    for wid in list(ours):
-        _rename_window(wid, "")
-    ours.clear()
+    state["closing"] = True
+    with _LABELS_LOCK:
+        ours = state.get("tab_labels") or {}
+        for wid in list(ours):
+            _rename_window(wid, "")
+        ours.clear()
 
 
 def _tab_windows(state):
@@ -1140,7 +1164,7 @@ def _tab_windows(state):
 def maps_loop(state):
     cache = state.setdefault("map_cache", {})
     ours = state.setdefault("tab_labels", {})
-    while True:
+    while not state.get("closing"):
         sessions = run("list") or []
         sessions.sort(key=lambda s: -(s.get("updated") or 0))
         now = time.time()
@@ -1168,11 +1192,17 @@ def maps_loop(state):
         state["sessions"], state["maps"] = sessions, maps
 
         # 바랄 이름이 바뀌었거나 칸을 다시 찾은 바퀴에만 `rex window ls` 를 부른다
-        changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
-        if relocate or changes:
-            state["window_labels"] = window_labels()
+        with _LABELS_LOCK:
+            if state.get("closing"):
+                return
             changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
-            apply_labels(changes, ours)
+            if relocate or changes:
+                state["window_labels"] = window_labels()
+                changes = plan_labels(sessions, state.get("where") or {}, _tab_windows(state), ours)
+                apply_labels(changes, ours, state["window_labels"])
+                if changes:
+                    # 이름을 바꾼 뒤에는 실제 이름을 다시 읽어 둔다(다음 바퀴가 낡은 이름을 보지 않게)
+                    state["window_labels"] = window_labels()
 
         time.sleep(5)
 
@@ -1208,7 +1238,13 @@ def main():
     threading.Thread(target=maps_loop, args=(state,), daemon=True).start()
     threading.Thread(target=focus_loop, args=(state,), daemon=True).start()
 
+    stopping = {"on": False}
+
     def _stop(_signum, _frame):
+        # 이름을 되돌리는 중에 시그널이 또 오면 무시한다(복구가 중간에 끊기지 않게)
+        if stopping["on"]:
+            return
+        stopping["on"] = True
         raise SystemExit(0)
 
     # ⌘⇧I 로 칸이 닫히면 SIGHUP, 종료 요청이면 SIGTERM — finally 에서 이름을 되돌린다

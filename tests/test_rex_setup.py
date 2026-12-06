@@ -101,6 +101,7 @@ class RexSetupTests(unittest.TestCase):
         self.assertIn('name = "wwi_toggle"', lua_text)
         self.assertIn('title = "where was i 패널 열기 · 닫기"', lua_text)
         self.assertIn('rex.bind("shift+cmd+i", "wwi_toggle")', lua_text)
+        self.assertIn('rex.bind("shift+cmd+[KeyI]", "wwi_toggle")', lua_text)
 
         # 안내 문구와 훅 설치 호출 확인
         self.assertIn(INSTALL_DONE_MSG, buf.getvalue())

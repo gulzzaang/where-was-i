@@ -63,6 +63,8 @@ rex.action{
 }
 
 rex.bind("shift+cmd+i", "wwi_toggle")
+-- 한글 입력 중에도 눌리게 자판 위치로도 묶는다
+rex.bind("shift+cmd+[KeyI]", "wwi_toggle")
 """
 
 

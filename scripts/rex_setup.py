@@ -26,7 +26,7 @@ PANEL = os.path.join(REPO, "rex", "wwi_rex.py")
 
 START_MARKER = "-- where-was-i:start (scripts/rex_setup.py 가 관리)"
 END_MARKER = "-- where-was-i:end"
-INSTALL_DONE_MSG = "⌘⇧I 로 오른쪽 패널 열기 · 닫기 (명령 팔레트: where was i)"
+INSTALL_DONE_MSG = "⌘⇧I 로 오른쪽 패널 열기 · 닫기 (명령 팔레트: where was i) — 처음 설치했으면 Rex 앱을 ⌘Q 로 끄고 다시 켜야 키가 먹는다"
 HOOK_MARKER = getattr(herdr_setup, "HOOK_MARKER", "wwi_hook.py")
 
 LUA_TEMPLATE = """-- where was i — Rex 오른쪽 패널 (scripts/rex_setup.py 가 쓴 파일, 고치지 말 것)

@@ -860,6 +860,15 @@ class RexPanelDetailTests(unittest.TestCase):
             wwi_rex.handle_mouse(state, 0, chip_row2 + 1, x)
             self.assertEqual(state["ui"].get("phase"), expected, label)
 
+        # 칩 사이 여백 · 오른쪽 빈 곳을 눌러도 단계가 바뀌지 않는다
+        spans = state["ui"]["chip_spans"][chip_row2]
+        before = state["ui"].get("phase")
+        wwi_rex.handle_mouse(state, 0, chip_row2 + 1, spans[0][1])
+        self.assertEqual(state["ui"].get("phase"), before)
+        far_x = max(end for _start, end, _i in spans) + 2
+        wwi_rex.handle_mouse(state, 0, chip_row2 + 1, far_x)
+        self.assertEqual(state["ui"].get("phase"), before)
+
         # 세션을 바꾸면 기본(마지막 단계)으로 돌아가고 그 밖 상태 칩 표식(·) 확인
         wwi_rex.handle_key(state, "j")
         self.assertEqual(state["ui"]["sel"], "s-2")

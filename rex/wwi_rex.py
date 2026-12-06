@@ -768,13 +768,15 @@ def handle_mouse(state, button, row, x=None):
             conv.add(val)
         return
     if kind == "phase":
-        chosen = val
-        if x is not None:
-            for start, end, i in (ui.get("chip_spans") or {}).get(row - 1) or []:
-                if start <= x < end:
-                    chosen = i
-                    break
-        ui["phase"] = chosen
+        if x is None:
+            # 열 좌표가 없으면(테스트 등) 그 줄의 기본 칩으로
+            ui["phase"] = val
+            return
+        # 칩 사이 여백 · 오른쪽 빈 곳은 무시한다
+        for start, end, i in (ui.get("chip_spans") or {}).get(row - 1) or []:
+            if start <= x < end:
+                ui["phase"] = i
+                return
         return
     if kind == "watch":
         ui["watch"] = val

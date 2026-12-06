@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -85,9 +86,21 @@ def _sample_card(key="c-1", title="패널 구조 정리", state="working"):
     }
 
 
-def _sample_map(status="working", asked=None, last_words="작업을 마쳤습니다", card=None):
+def _sample_map(status="working", asked=None, last_words="작업을 마쳤습니다", card=None,
+                source="hook+log", built="10:15", transcript=None, phases=None):
     c = card or _sample_card()
-    return {
+    default_phases = [
+        {
+            "name": "1단계 정리",
+            "date": "12/06",
+            "goal": "화면 그리기와 입력 처리를 순수 함수로 떼기",
+            "total": 1,
+            "done": 0,
+            "state": "working",
+            "cards": [c],
+        }
+    ]
+    out = {
         "cwd": "/tmp/work/where-was-i",
         "started": "12/06",
         "days": 1,
@@ -96,20 +109,15 @@ def _sample_map(status="working", asked=None, last_words="작업을 마쳤습니
         "asked": asked,
         "last_words": last_words,
         "last_words_at": "10:15",
+        "source": source,
+        "built": built,
         "now": [{"name": "세션이 직접", "now": "패널 렌더링 정리 중"}],
         "ahead": "설치 스크립트 작성",
-        "phases": [
-            {
-                "name": "1단계 정리",
-                "date": "12/06",
-                "goal": "화면 그리기와 입력 처리를 순수 함수로 떼기",
-                "total": 1,
-                "done": 0,
-                "state": "working",
-                "cards": [c],
-            }
-        ],
+        "phases": phases if phases is not None else default_phases,
     }
+    if transcript is not None:
+        out["transcript"] = transcript
+    return out
 
 
 class RexPanelRenderTests(unittest.TestCase):
@@ -365,7 +373,8 @@ class RexPanelInteractionTests(unittest.TestCase):
         card_row, card_key = card_hits[0]
 
         before_text = "\n".join(strip_ansi(l) for l in lines1)
-        self.assertNotIn("테스트 작성", before_text)
+        self.assertNotIn("10:05", before_text)
+        self.assertNotIn("구현 담당", before_text)
 
         # 카드 줄 클릭 -> open_cards 에 key 추가 + 아래에 단계(cells)와 helpers 표시
         wwi_rex.handle_mouse(state, 0, card_row + 1)
@@ -387,7 +396,8 @@ class RexPanelInteractionTests(unittest.TestCase):
 
         lines3, _hits3 = wwi_rex.render(state, 80, 60)
         after_text = "\n".join(strip_ansi(l) for l in lines3)
-        self.assertNotIn("테스트 작성", after_text)
+        self.assertNotIn("10:05", after_text)
+        self.assertNotIn("구현 담당", after_text)
 
     def test_follow_key_and_header_indicator(self):
         state = self._two_session_state()
@@ -508,6 +518,826 @@ class HookRexBlockMetaTests(unittest.TestCase):
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
         self.assertIsNone(meta.get("rex_block"))
+
+
+class RexPanelDetailTests(unittest.TestCase):
+    def _find_row(self, plain, pred, desc):
+        for i, line in enumerate(plain):
+            if pred(line):
+                return i
+        self.fail(f"{desc} 줄이 없음:\n" + "\n".join(plain))
+
+    def _done_card(self, key="c-done", title="상세 레이아웃 정리", **extra):
+        card = {
+            "key": key,
+            "title": title,
+            "state": "done",
+            "time": "15:32 ~ 15:57",
+            "cells": [
+                ["조사", "done", "15:35", ""],
+                ["구현", "working", "15:45", ""],
+                ["대기", "todo", "", ""],
+            ],
+            "done_text": "[설계 문서](https://example.com) 기준으로 상세 영역을 정리했습니다",
+            "now_text": "",
+            "helpers": [
+                {"kind": "구현", "name": "구현 담당", "model": "sonnet-4", "state": "done", "now": "마무리"},
+                {"kind": "검토", "name": "검토 담당", "model": "opus-4", "state": "done", "now": "확인"},
+            ],
+        }
+        card.update(extra)
+        return card
+
+    def test_default_open_true_shows_detail_without_enter_or_click(self):
+        now_t = time.time()
+        phases = [
+            {
+                "name": "설계",
+                "date": "12-01",
+                "done": 1,
+                "total": 1,
+                "state": "done",
+                "goal": "초기 설계",
+                "cards": [self._done_card(key="p0-c0", title="설계 초안")],
+            },
+            {
+                "name": "지시",
+                "date": "12-02",
+                "done": 1,
+                "total": 2,
+                "state": "working",
+                "goal": "상세 패널 개선",
+                "cards": [self._done_card(key="p1-c0", title="카드 상자 구현")],
+            },
+        ]
+        sessions = [
+            {"session": "s-1", "name": "첫번째", "status": "busy", "agent": "claude", "updated": now_t},
+            {"session": "s-2", "name": "두번째", "status": "idle", "agent": "claude", "updated": now_t - 60},
+        ]
+        maps = {
+            "s-1": _sample_map(status="working", phases=phases, source="hook+log", built="12:30"),
+            "s-2": _sample_map(status="idle", last_words="두번째 끝"),
+        }
+        # ui 에 open 을 지정하지 않아도 기본값 True 로 처음부터 상세가 펼쳐져야 한다
+        state = {"sessions": sessions, "maps": maps, "usage": [], "where": {}, "ui": {}}
+
+        lines, hits = wwi_rex.render(state, 80, 60)
+        plain = [strip_ansi(l) for l in lines]
+        full = "\n".join(plain)
+
+        self.assertTrue(state["ui"]["open"])
+        self.assertIn("━━ 첫번째 ", full)
+        self.assertIn("1/2", full)
+        self.assertIn("[● 12-02 지시]", full)
+        self.assertIn("카드 상자 구현", full)
+
+        # 상세는 고른 세션 바로 아래, 다음 세션 위에 위치한다
+        s1_last = max(r for r, v in hits.items() if v == ("session", "s-1"))
+        s2_first = min(r for r, v in hits.items() if v == ("session", "s-2"))
+        title_row = next(i for i, l in enumerate(plain) if l.startswith("━━ 첫번째 "))
+        self.assertGreater(title_row, s1_last)
+        self.assertLess(title_row, s2_first)
+
+        # 카드 상자 둥근 테두리 확인
+        card_rows = sorted(r for r, v in hits.items() if v == ("card", "p1-c0"))
+        self.assertGreaterEqual(len(card_rows), 3)
+        self.assertTrue(plain[card_rows[0]].startswith("╭"))
+        self.assertTrue(plain[card_rows[-1]].startswith("╰"))
+
+        # Enter 로 접고 다시 펼칠 수 있다
+        wwi_rex.handle_key(state, "\r")
+        self.assertFalse(state["ui"]["open"])
+        lines_closed, _ = wwi_rex.render(state, 80, 60)
+        self.assertNotIn("━━ 첫번째 ", "\n".join(strip_ansi(l) for l in lines_closed))
+
+        wwi_rex.handle_key(state, "\r")
+        self.assertTrue(state["ui"]["open"])
+
+    def test_detail_layout_order_status_progress_and_last_words(self):
+        now_t = time.time()
+        sessions = [{"session": "s-1", "name": "패널세션", "status": "busy", "agent": "claude", "updated": now_t}]
+        phases = [
+            {
+                "name": "구현",
+                "date": "12-06",
+                "done": 2,
+                "total": 5,
+                "state": "working",
+                "goal": "목표",
+                "cards": [self._done_card(key="c-1")],
+            }
+        ]
+        m = _sample_map(status="working", last_words="짧은 마지막 말", phases=phases, source="hook+log", built="14:25")
+        m["days"] = 3
+        m["helpers"] = 4
+        m["last_words_at"] = "14:20"
+        state = _make_state(
+            sessions=sessions,
+            maps={"s-1": m},
+            where={"s-1": ("rex-1", "block:1")},
+            ui={"sel": "s-1", "open": True},
+        )
+
+        lines, hits = wwi_rex.render(state, 80, 60)
+        plain = [strip_ansi(l) for l in lines]
+
+        # 1. 제목 줄: ━━ <이름> 뒤를 ━ 로 폭 끝까지 굵게 채움
+        r_title = self._find_row(plain, lambda l: l.startswith("━━ 패널세션 "), "제목")
+        self.assertEqual(vis_width(lines[r_title]), 80)
+        self.assertTrue(plain[r_title].endswith("━"))
+        self.assertIn("\033[1m", lines[r_title])
+
+        # 2. 상태 줄 (흐리게)
+        r_status = self._find_row(plain, lambda l: "작업 중 · 3일째 · 서브에이전트 4" in l, "상태")
+        self.assertIn("\033[2m", lines[r_status])
+
+        # 3. 이동 줄
+        r_jump = next(r for r, v in hits.items() if v == ("jump", "s-1"))
+        self.assertIn("[ ↗ 이 세션 칸으로 가기 ]", plain[r_jump])
+
+        # 4. 진행 막대: █ 초록, ░ 흐리게, 뒤에 2/5 (완료 아니므로 끝 없음)
+        r_prog = self._find_row(plain, lambda l: "█" in l and " 2/5" in l, "진행 막대")
+        self.assertIn("░", plain[r_prog])
+        self.assertNotIn(" 끝", plain[r_prog])
+        self.assertIn("\033[32m", lines[r_prog])
+        self.assertIn("\033[2m", lines[r_prog])
+        bar_len = plain[r_prog].count("█") + plain[r_prog].count("░")
+        self.assertLessEqual(bar_len, 80 - 12)
+
+        # 5. 마지막 말 · 6. 지금 · 다음 · 지나온 길 · 바닥 상태 줄 순서
+        r_last = self._find_row(plain, lambda l: "마지막 말 14:20  짧은 마지막 말" in l, "마지막 말")
+        r_now = next(i for i, l in enumerate(plain) if "지금" in l and "패널 렌더링 정리 중" in l and i > r_title)
+        r_ahead = next(i for i, l in enumerate(plain) if "다음" in l and "설치 스크립트 작성" in l and i > r_title)
+        r_road = self._find_row(plain, lambda l: "지나온 길" in l, "지나온 길")
+        r_source = self._find_row(plain, lambda l: "훅 + 대화 기록 · 14:25" in l, "바닥 상태")
+        self.assertLess(r_title, r_status)
+        self.assertLess(r_status, r_jump)
+        self.assertLess(r_jump, r_prog)
+        self.assertLess(r_prog, r_last)
+        self.assertLess(r_last, r_now)
+        self.assertLess(r_now, r_ahead)
+        self.assertLess(r_ahead, r_road)
+        self.assertLess(r_road, r_source)
+
+        # 상태 문구 분기: idle -> 쉬는 중, blocked / asked -> 기다리는 중
+        for st, asked, expected in (
+            ("idle", None, "쉬는 중 · 2일째 · 서브에이전트 0"),
+            ("blocked", None, "기다리는 중 · 2일째 · 서브에이전트 0"),
+            ("working", "계속할까요?", "기다리는 중 · 2일째 · 서브에이전트 0"),
+        ):
+            with self.subTest(status=st, asked=asked):
+                m2 = _sample_map(status=st, asked=asked, phases=phases)
+                m2["days"] = 2
+                m2["helpers"] = 0
+                st2 = _make_state(
+                    sessions=[{"session": "s-1", "name": "패널세션", "status": "idle", "agent": "claude", "updated": now_t}],
+                    maps={"s-1": m2},
+                    ui={"sel": "s-1", "open": True},
+                )
+                l2, _ = wwi_rex.render(st2, 80, 60)
+                self.assertIn(expected, "\n".join(strip_ansi(x) for x in l2))
+
+        # done == total 이면 뒤에 " 끝" 이 붙고 ░ 가 없다
+        done_phases = [{**phases[0], "done": 3, "total": 3, "state": "done"}]
+        st_done = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working", phases=done_phases)},
+            ui={"sel": "s-1", "open": True},
+        )
+        l_done, _ = wwi_rex.render(st_done, 80, 60)
+        p_done = [strip_ansi(x) for x in l_done]
+        prog_line = next(x for x in p_done if " 3/3 끝" in x)
+        self.assertIn("█", prog_line)
+        self.assertNotIn("░", prog_line)
+
+        # 긴 마지막 말은 최대 2줄로 줄바꿈되고 넘치면 …
+        long_last = "매우긴마지막말입니다사십칸화면을훨씬넘어가서두줄로줄바꿈되고그마저도넘치면말줄임표가끝에붙어야합니다계속이어지는긴문장"
+        m_long = _sample_map(status="working", last_words=long_last, phases=phases)
+        m_long["last_words_at"] = "14:20"
+        st_long = _make_state(sessions=sessions, maps={"s-1": m_long}, ui={"sel": "s-1", "open": True})
+        l_long, _ = wwi_rex.render(st_long, 40, 60)
+        p_long = [strip_ansi(x) for x in l_long]
+        idx_last = next(i for i, x in enumerate(p_long) if "마지막 말 14:20" in x)
+        idx_now = next(i for i, x in enumerate(p_long) if i > idx_last and "지금" in x)
+        last_block = [x for x in p_long[idx_last:idx_now] if x.strip()]
+        self.assertEqual(len(last_block), 2)
+        self.assertTrue(last_block[-1].rstrip().endswith("…"))
+
+    def test_detail_source_footer_variants(self):
+        now_t = time.time()
+        sessions = [{"session": "s-1", "name": "세션", "status": "idle", "agent": "claude", "updated": now_t}]
+        for source, built, expected in (
+            ("hook+log", "15:00", "훅 + 대화 기록 · 15:00"),
+            ("db", "15:01", "OpenCode 기록에서 읽음 · 15:01"),
+            ("log", "15:02", "대화 기록에서 읽음 · 15:02"),
+        ):
+            with self.subTest(source=source):
+                state = _make_state(
+                    sessions=sessions,
+                    maps={"s-1": _sample_map(status="idle", source=source, built=built)},
+                    ui={"sel": "s-1", "open": True},
+                )
+                lines, _ = wwi_rex.render(state, 80, 60)
+                matched = [l for l in lines if expected in strip_ansi(l)]
+                self.assertTrue(matched, f"상태 줄 {expected!r} 이 없음")
+                self.assertIn("\033[2m", matched[0])
+
+    def test_phase_chips_render_click_switch_and_reset_on_session_change(self):
+        now_t = time.time()
+        s1_phases = [
+            {
+                "name": "설계",
+                "date": "12-01",
+                "done": 1,
+                "total": 1,
+                "state": "done",
+                "goal": "초기 설계",
+                "cards": [self._done_card(key="p0-c0", title="설계 초안 작성")],
+            },
+            {
+                "name": "구현",
+                "date": "12-02",
+                "done": 1,
+                "total": 2,
+                "state": "working",
+                "goal": "본 구현",
+                "cards": [self._done_card(key="p1-c0", title="핵심 로직 구현")],
+            },
+        ]
+        s2_phases = [
+            {
+                "name": "준비",
+                "date": "12-03",
+                "done": 1,
+                "total": 1,
+                "state": "done",
+                "goal": "준비",
+                "cards": [self._done_card(key="s2-p0", title="두번째 이전 카드")],
+            },
+            {
+                "name": "검증",
+                "date": "12-04",
+                "done": 0,
+                "total": 1,
+                "state": "todo",
+                "goal": "검증",
+                "cards": [self._done_card(key="s2-p1", title="두번째 최신 카드")],
+            },
+        ]
+        sessions = [
+            {"session": "s-1", "name": "첫번째", "status": "busy", "agent": "claude", "updated": now_t},
+            {"session": "s-2", "name": "두번째", "status": "idle", "agent": "claude", "updated": now_t - 60},
+        ]
+        state = _make_state(
+            sessions=sessions,
+            maps={
+                "s-1": _sample_map(status="working", phases=s1_phases),
+                "s-2": _sample_map(status="idle", phases=s2_phases),
+            },
+            ui={"sel": "s-1", "open": True},
+        )
+
+        lines, hits = wwi_rex.render(state, 80, 60)
+        plain = [strip_ansi(l) for l in lines]
+        full = "\n".join(plain)
+
+        # 지나온 길 바로 다음 줄에 단계 칩 한 줄
+        r_road = next(i for i, l in enumerate(plain) if "지나온 길" in l)
+        chip_line_raw = lines[r_road + 1]
+        chip_line = plain[r_road + 1]
+        self.assertIn("[✓ 12-01 설계]", chip_line)
+        self.assertIn("[● 12-02 구현]", chip_line)
+        self.assertIn("\033[34m", chip_line_raw)
+        # 기본은 마지막 단계(1번) 카드만 보인다
+        self.assertIn("핵심 로직 구현", full)
+        self.assertNotIn("설계 초안 작성", full)
+
+        # 단계 칩 클릭 -> ui["phase"] 가 바뀌고 그 단계 카드 제목이 보인다
+        phase_hits = [(r, val[1]) for r, val in hits.items() if val[0] == "phase"]
+        self.assertTrue(phase_hits, "단계 칩 hit 이 없음")
+        zero_hits = [(r, v) for r, v in phase_hits if v == 0]
+        self.assertTrue(zero_hits, f"0번 단계 칩 hit 이 없음: {phase_hits}")
+        chip_row, _ = zero_hits[0]
+        wwi_rex.handle_mouse(state, 0, chip_row + 1)
+        self.assertEqual(state["ui"].get("phase"), 0)
+
+        lines2, _ = wwi_rex.render(state, 80, 60)
+        full2 = "\n".join(strip_ansi(l) for l in lines2)
+        self.assertIn("설계 초안 작성", full2)
+        self.assertNotIn("핵심 로직 구현", full2)
+
+        # 세션을 바꾸면 기본(마지막 단계)으로 돌아가고 그 밖 상태 칩 표식(·) 확인
+        wwi_rex.handle_key(state, "j")
+        self.assertEqual(state["ui"]["sel"], "s-2")
+        lines3, _ = wwi_rex.render(state, 80, 60)
+        full3 = "\n".join(strip_ansi(l) for l in lines3)
+        self.assertIn("[· 12-04 검증]", full3)
+        self.assertIn("두번째 최신 카드", full3)
+        self.assertNotIn("두번째 이전 카드", full3)
+
+        # 한 줄에 안 들어가면 최근 것부터 들어가는 만큼만
+        many_phases = [
+            {
+                "name": f"단계{i}",
+                "date": f"12-0{i}",
+                "done": 1,
+                "total": 1,
+                "state": "done",
+                "goal": "",
+                "cards": [self._done_card(key=f"m-{i}", title=f"카드 {i}")],
+            }
+            for i in range(1, 6)
+        ]
+        st_many = _make_state(
+            sessions=[sessions[0]],
+            maps={"s-1": _sample_map(status="working", phases=many_phases)},
+            ui={"sel": "s-1", "open": True},
+        )
+        l_many, _ = wwi_rex.render(st_many, 40, 60)
+        p_many = [strip_ansi(l) for l in l_many]
+        r_road_m = next(i for i, l in enumerate(p_many) if "지나온 길" in l)
+        chips_narrow = p_many[r_road_m + 1]
+        self.assertLessEqual(vis_width(l_many[r_road_m + 1]), 40)
+        self.assertIn("[✓ 12-05 단계5]", chips_narrow)
+        self.assertNotIn("[✓ 12-01 단계1]", chips_narrow)
+
+    def test_done_working_cards_cells_bg_helpers_max_8_and_none_key(self):
+        now_t = time.time()
+        sessions = [{"session": "s-1", "name": "세션", "status": "busy", "agent": "claude", "updated": now_t}]
+
+        done_bg_card = self._done_card(
+            key="c-bg",
+            title="[문서](https://example.com) 정리",
+            cli={"kind": "codex", "bg": True, "watch": None},
+        )
+        working_helper_card = {
+            "key": "c-work",
+            "title": "진행 중인 작업",
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [],
+            "done_text": "",
+            "now_text": "",
+            "helpers": [
+                {"kind": "세션", "name": "세션이 직접", "model": "", "state": "working", "now": "코드 분석 중"},
+            ],
+        }
+        working_nomodel_card = {
+            "key": None,
+            "title": "모델 없는 맡김",
+            "state": "working",
+            "time": "16:05 ~ ",
+            "cells": [
+                ["아주긴첫단계이름", "done", "16:01", ""],
+                ["아주긴둘째단계이름", "done", "16:02", ""],
+                ["아주긴셋째단계이름", "done", "16:03", ""],
+                ["마지막단계", "working", "16:05", ""],
+            ],
+            "done_text": "",
+            "now_text": "직접 작업 중",
+            "helpers": [{"kind": "탐색", "name": "탐색기", "model": "", "state": "working", "now": "읽기"}],
+        }
+        phases = [
+            {
+                "name": "작업",
+                "date": "12-06",
+                "done": 1,
+                "total": 3,
+                "state": "working",
+                "goal": "",
+                "cards": [done_bg_card, working_helper_card, working_nomodel_card],
+            }
+        ]
+        state = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working", phases=phases)},
+            ui={"sel": "s-1", "open": True},
+        )
+
+        lines, hits = wwi_rex.render(state, 80, 80)
+        plain = [strip_ansi(l) for l in lines]
+
+        # done + cli.bg 카드: 초록 ✓, clean 된 제목, 뒤에서 + time, done_text, ▰cells 색, helpers 외 N
+        bg_rows = sorted(r for r, v in hits.items() if v == ("card", "c-bg"))
+        self.assertTrue(bg_rows)
+        bg_raw = [lines[r] for r in bg_rows]
+        bg_plain = [plain[r] for r in bg_rows]
+        bg_text = "\n".join(bg_plain)
+        self.assertIn("✓", bg_plain[0])
+        self.assertIn("\033[32m", bg_raw[0])
+        self.assertIn("문서 정리", bg_plain[0])
+        self.assertNotIn("https://example.com", bg_text)
+        self.assertIn("뒤에서 15:32 ~ 15:57", bg_plain[0])
+        self.assertIn("설계 문서 기준으로 상세 영역을 정리했습니다", bg_text)
+        step_idx = next(i for i, l in enumerate(bg_plain) if "▰조사" in l)
+        self.assertIn("▰구현", bg_plain[step_idx])
+        self.assertIn("▰대기", bg_plain[step_idx])
+        self.assertIn("\033[32m", bg_raw[step_idx])
+        self.assertIn("\033[34m", bg_raw[step_idx])
+        self.assertIn("\033[2m", bg_raw[step_idx])
+        self.assertIn("구현 · sonnet-4 외 1", bg_text)
+
+        # working 카드(now_text 비어 있음 -> working helper 의 now 사용, cells 없음, kind=="세션" 맡김 줄 생략)
+        work_rows = sorted(r for r, v in hits.items() if v == ("card", "c-work"))
+        self.assertTrue(work_rows)
+        work_plain = [plain[r] for r in work_rows]
+        work_text = "\n".join(work_plain)
+        self.assertIn("●", work_plain[0])
+        self.assertIn("\033[34m", lines[work_rows[0]])
+        self.assertIn("지금 · 코드 분석 중", work_text)
+        self.assertNotIn("▰", work_text)
+        self.assertNotIn("세션 ·", work_text)
+
+        # key=None 카드는 <단계 번호>-<카드 번호> key 를 받고, model 없는 helper 는 kind 만 표시
+        none_keys = sorted({v[1] for v in hits.values() if v[0] == "card" and v[1] not in ("c-bg", "c-work")})
+        self.assertEqual(len(none_keys), 1)
+        self.assertRegex(none_keys[0], r"^\d+-\d+$")
+        none_rows = sorted(r for r, v in hits.items() if v == ("card", none_keys[0]))
+        none_text = "\n".join(plain[r] for r in none_rows)
+        self.assertIn("지금 · 직접 작업 중", none_text)
+        self.assertIn("탐색", none_text)
+        self.assertNotIn("탐색 ·", none_text)
+
+        # 좁은 폭(40)에서 cells 가 넘치면 앞쪽을 잘라 … 로 시작하며 최근 것이 보인다
+        l40, h40 = wwi_rex.render(state, 40, 80)
+        p40 = [strip_ansi(l) for l in l40]
+        nk40 = next(v[1] for v in h40.values() if v[0] == "card" and v[1] not in ("c-bg", "c-work"))
+        r40 = sorted(r for r, v in h40.items() if v == ("card", nk40))
+        step_narrow = next(p40[r] for r in r40 if "▰" in p40[r])
+        self.assertIn("…", step_narrow)
+        self.assertIn("▰마지막단계", step_narrow)
+        self.assertNotIn("아주긴첫단계이름", step_narrow)
+
+        # 카드가 10개여도 최근 것부터 최대 8개만 표시
+        ten_cards = [self._done_card(key=f"k-{i}", title=f"카드-{i}") for i in range(10)]
+        st_ten = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working", phases=[{**phases[0], "cards": ten_cards}])},
+            ui={"sel": "s-1", "open": True},
+        )
+        l_ten, _ = wwi_rex.render(st_ten, 80, 120)
+        p_ten = "\n".join(strip_ansi(l) for l in l_ten)
+        self.assertIn("카드-9", p_ten)
+        self.assertIn("카드-2", p_ten)
+        self.assertNotIn("카드-1", p_ten)
+        self.assertNotIn("카드-0", p_ten)
+        self.assertLess(p_ten.index("카드-9"), p_ten.index("카드-8"))
+
+        # done 카드의 긴 done_text 는 최대 2줄까지만 표시된다(cells · helpers 없이 확인)
+        long_done = {
+            "key": "c-done-long",
+            "title": "긴 완료 설명",
+            "state": "done",
+            "time": "16:10 ~ 16:20",
+            "cells": [],
+            "done_text": "완료요약문이아주길어서사십칸짜리상자안에서두줄을훨씬넘어가더라도최대두줄까지만표시하고넘치는부분은줄임표로끝나야합니다계속이어집니다",
+            "now_text": "",
+            "helpers": [],
+        }
+        st_ld = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working", phases=[{**phases[0], "cards": [long_done]}])},
+            ui={"sel": "s-1", "open": True},
+        )
+        l_ld, h_ld = wwi_rex.render(st_ld, 40, 60)
+        ld_rows = sorted(r for r, v in h_ld.items() if v == ("card", "c-done-long"))
+        # 첫 줄(╭) + done_text 최대 2줄 + 끝 줄(╰) = 최대 4줄
+        self.assertLessEqual(len(ld_rows), 4)
+        self.assertGreaterEqual(len(ld_rows), 3)
+
+    def test_watch_link_visibility_and_click_sets_ui_watch_purely(self):
+        now_t = time.time()
+        sessions = [{"session": "s-1", "name": "세션", "status": "busy", "agent": "claude", "updated": now_t}]
+        cli_watch_card = self._done_card(
+            key="c-cli-watch",
+            title="코덱스 작업",
+            cli={
+                "kind": "codex",
+                "bg": True,
+                "watch": {"argv": ["python3", "watch.py", "--cli", "codex"], "name": "Codex · 코덱스 작업"},
+            },
+        )
+        subagent_watch_card = self._done_card(
+            key="c-sub-watch",
+            title="서브에이전트 작업",
+            helpers=[{"kind": "구현", "name": "탐색기", "model": "sonnet-4", "state": "done", "agent_id": "ag-1"}],
+        )
+        cli_no_watch_card = self._done_card(
+            key="c-cli-nowatch",
+            title="볼 수 없는 CLI",
+            cli={"kind": "codex", "bg": False, "watch": None},
+            helpers=[{"kind": "Codex", "name": "codex", "model": "o3", "state": "done", "agent_id": "ag-x"}],
+        )
+        session_kind_card = self._done_card(
+            key="c-sess-kind",
+            title="직접 작업",
+            helpers=[{"kind": "세션", "name": "세션이 직접", "model": "", "state": "done", "agent_id": "ag-y"}],
+        )
+        phases = [
+            {
+                "name": "단계",
+                "date": "12-06",
+                "done": 4,
+                "total": 4,
+                "state": "done",
+                "goal": "",
+                "cards": [cli_watch_card, subagent_watch_card, cli_no_watch_card, session_kind_card],
+            }
+        ]
+        state = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working", phases=phases, transcript="/tmp/s-1.jsonl")},
+            ui={"sel": "s-1", "open": True},
+        )
+
+        with patch("subprocess.run") as mock_run:
+            lines, hits = wwi_rex.render(state, 80, 100)
+            plain = [strip_ansi(l) for l in lines]
+
+            # cli.watch 카드: [탭으로 보기](파랑) 줄의 hit 은 ("watch", key)
+            w_rows = [r for r, v in hits.items() if v == ("watch", "c-cli-watch")]
+            self.assertEqual(len(w_rows), 1)
+            self.assertIn("[탭으로 보기]", plain[w_rows[0]])
+            self.assertIn("\033[34m", lines[w_rows[0]])
+
+            # transcript + agent_id 서브에이전트 카드도 [탭으로 보기] 가 보인다
+            sub_w_rows = [r for r, v in hits.items() if v == ("watch", "c-sub-watch")]
+            self.assertEqual(len(sub_w_rows), 1)
+            self.assertIn("[탭으로 보기]", plain[sub_w_rows[0]])
+
+            # cli.watch 없음 / kind=="세션" 카드는 watch hit 없음
+            self.assertNotIn(("watch", "c-cli-nowatch"), hits.values())
+            self.assertNotIn(("watch", "c-sess-kind"), hits.values())
+
+            # 클릭하면 ui["watch"] 에 key 를 표시만 하고 subprocess 를 부르지 않는다
+            wwi_rex.handle_mouse(state, 0, w_rows[0] + 1)
+            self.assertEqual(state["ui"].get("watch"), "c-cli-watch")
+            mock_run.assert_not_called()
+
+    def test_turns_collapsed_and_toggle_open_conv(self):
+        now_t = time.time()
+        last_said = "두 번째 지시는 스물네 글자를 훌쩍 넘어가서 말줄임표가 붙어야 합니다"
+        card = self._done_card(
+            key="c-turns",
+            title="대화 있는 카드",
+            turns=[
+                {"time": "15:10", "said": "첫 번째 지시입니다", "last": "첫 번째 답변입니다", "state": "done"},
+                {"time": "15:25", "said": last_said, "last": "두 번째 답변입니다", "state": "done"},
+            ],
+        )
+        sessions = [{"session": "s-1", "name": "세션", "status": "busy", "agent": "claude", "updated": now_t}]
+        phases = [{"name": "단계", "date": "12-06", "done": 1, "total": 1, "state": "done", "goal": "", "cards": [card]}]
+        state = _make_state(
+            sessions=sessions,
+            maps={"s-1": _sample_map(status="working", phases=phases)},
+            ui={"sel": "s-1", "open": True},
+        )
+
+        lines1, hits1 = wwi_rex.render(state, 80, 60)
+        plain1 = [strip_ansi(l) for l in lines1]
+        conv_rows = [r for r, v in hits1.items() if v == ("conv", "c-turns")]
+        self.assertEqual(len(conv_rows), 1)
+        conv_line = plain1[conv_rows[0]]
+        self.assertIn("  › 대화 2개  마지막 「", conv_line)
+        self.assertIn(f"{last_said[:24]}…", conv_line)
+        self.assertNotIn("첫 번째 지시입니다", "\n".join(plain1))
+
+        # 클릭 -> ui["open_conv"] 에 key 추가, ⌄ 로 바뀌고 turns 가 최근 것부터 2줄씩 펼쳐진다
+        wwi_rex.handle_mouse(state, 0, conv_rows[0] + 1)
+        self.assertIsInstance(state["ui"].get("open_conv"), set)
+        self.assertIn("c-turns", state["ui"]["open_conv"])
+
+        lines2, hits2 = wwi_rex.render(state, 80, 60)
+        plain2 = [strip_ansi(l) for l in lines2]
+        conv_row2 = next(r for r, v in hits2.items() if v == ("conv", "c-turns"))
+        self.assertIn("  ⌄ 대화 2개", plain2[conv_row2])
+
+        r_t2_said = next(i for i, l in enumerate(plain2) if l.startswith("    15:25 나: "))
+        r_t2_last = next(i for i, l in enumerate(plain2) if l.startswith("         답: 두 번째 답변입니다"))
+        r_t1_said = next(i for i, l in enumerate(plain2) if l.startswith("    15:10 나: 첫 번째 지시입니다"))
+        r_t1_last = next(i for i, l in enumerate(plain2) if l.startswith("         답: 첫 번째 답변입니다"))
+        self.assertLess(conv_row2, r_t2_said)
+        self.assertLess(r_t2_said, r_t2_last)
+        self.assertLess(r_t2_last, r_t1_said)
+        self.assertLess(r_t1_said, r_t1_last)
+
+        # 다시 클릭 -> 접힘
+        wwi_rex.handle_mouse(state, 0, conv_row2 + 1)
+        self.assertNotIn("c-turns", state["ui"]["open_conv"])
+        lines3, _ = wwi_rex.render(state, 80, 60)
+        self.assertNotIn("첫 번째 지시입니다", "\n".join(strip_ansi(l) for l in lines3))
+
+    def test_detail_width_and_card_box_exact_width_at_24_40_80(self):
+        now_t = time.time()
+        sessions = [
+            {"session": "s-1", "name": "매우긴한글세션이름테스트입니다", "status": "busy", "agent": "claude", "updated": now_t},
+        ]
+        card1 = self._done_card(
+            key="c-wide-1",
+            title="아주긴카드제목입니다스물네칸에서도상자폭이정확히맞아야합니다",
+            done_text="완료설명이매우길어서두줄로줄바꿈되고말줄임표가붙어야합니다계속이어집니다",
+            cli={
+                "kind": "codex",
+                "bg": True,
+                "watch": {"argv": ["python3", "watch.py"], "name": "Codex · 긴이름"},
+            },
+            turns=[
+                {"time": "15:10", "said": "아주긴사용자질문문장입니다잘려야합니다", "last": "아주긴답변문장입니다잘려야합니다", "state": "done"},
+            ],
+        )
+        card2 = {
+            "key": "c-wide-2",
+            "title": "작업중인아주긴카드제목입니다",
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [["첫단계이름이길어요", "done", "16:01", ""], ["둘째단계이름이길어요", "working", "16:02", ""]],
+            "done_text": "",
+            "now_text": "지금진행중인아주긴설명문장입니다",
+            "helpers": [{"kind": "구현", "name": "구현담당", "model": "claude-sonnet-4", "state": "working", "now": "작업중"}],
+        }
+        phases = [
+            {"name": "1단계아주긴이름", "date": "12-01", "done": 1, "total": 1, "state": "done", "goal": "", "cards": [card1]},
+            {"name": "2단계아주긴이름", "date": "12-02", "done": 1, "total": 2, "state": "working", "goal": "", "cards": [card1, card2]},
+        ]
+        m = _sample_map(
+            status="working",
+            last_words="매우긴마지막말입니다폭이제한될때도절대넘치지않아야합니다",
+            phases=phases,
+            source="hook+log",
+            built="16:10",
+            transcript="/tmp/s-1.jsonl",
+        )
+        for cols in (24, 40, 80):
+            with self.subTest(cols=cols):
+                state = _make_state(
+                    sessions=sessions,
+                    maps={"s-1": m},
+                    where={"s-1": ("rex-1", "block:1")},
+                    ui={"sel": "s-1", "open": True, "open_conv": {"c-wide-1"}},
+                )
+                lines, hits = wwi_rex.render(state, cols, 120)
+                for idx, line in enumerate(lines):
+                    self.assertNotIn("\n", line)
+                    lw = wwi_rex.w(wwi_rex.strip_ansi(line))
+                    self.assertLessEqual(lw, cols, f"cols={cols} line {idx} 폭 {lw} > {cols}: {strip_ansi(line)!r}")
+
+                box_rows = [r for r, v in hits.items() if v[0] in ("card", "watch")]
+                self.assertTrue(box_rows, f"cols={cols} 에 카드 상자 줄이 없음")
+                for r in box_rows:
+                    lw = wwi_rex.w(wwi_rex.strip_ansi(lines[r]))
+                    self.assertEqual(lw, cols, f"cols={cols} 카드 상자 line {r} 폭 {lw} != {cols}: {strip_ansi(lines[r])!r}")
+
+
+class RexPanelOpenWatchTests(unittest.TestCase):
+    def _state_with_card(self, card, transcript="/tmp/sessions/sess-1.jsonl"):
+        phases = [{"name": "단계", "date": "12-06", "done": 0, "total": 1, "state": "working", "goal": "", "cards": [card]}]
+        return _make_state(
+            sessions=[{"session": "s-1", "name": "세션", "status": "busy", "agent": "claude", "updated": time.time()}],
+            maps={"s-1": _sample_map(status="working", phases=phases, transcript=transcript)},
+            ui={"sel": "s-1", "open": True},
+        )
+
+    def _proc(self, cmd, returncode=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+
+    def test_open_watch_cli_watch_opens_new_window(self):
+        watch_argv = ["python3", str(REPO / "watch.py"), "--cli", "codex", "--rollout", "/tmp/r.jsonl"]
+        card = {
+            "key": "cli:1",
+            "title": "코덱스 실행",
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [],
+            "helpers": [],
+            "cli": {"kind": "codex", "bg": True, "watch": {"argv": watch_argv, "name": "Codex · 코덱스 실행"}},
+        }
+        state = self._state_with_card(card)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:3] == ["rex", "window", "ls"]:
+                return self._proc(cmd, 0, json.dumps({"windows": [{"window_id": "w-0", "label": "다른 창"}]}))
+            return self._proc(cmd, 0, "")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            wwi_rex.open_watch(state, "s-1", "cli:1")
+
+        self.assertEqual(calls[0], ["rex", "window", "ls", "--json"])
+        self.assertEqual(calls[1], ["rex", "window", "new", "Codex · 코덱스 실행", "--", *watch_argv])
+
+    def test_open_watch_focuses_existing_window_with_same_label(self):
+        card = {
+            "key": "cli:2",
+            "title": "코덱스 실행",
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [],
+            "helpers": [],
+            "cli": {"kind": "codex", "bg": True, "watch": {"argv": ["python3", "watch.py"], "name": "Codex · 코덱스 실행"}},
+        }
+        state = self._state_with_card(card)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:3] == ["rex", "window", "ls"]:
+                return self._proc(cmd, 0, json.dumps({"windows": [{"window_id": "w-42", "label": "Codex · 코덱스 실행"}]}))
+            return self._proc(cmd, 0, "")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            wwi_rex.open_watch(state, "s-1", "cli:2")
+
+        self.assertEqual(calls[0], ["rex", "window", "ls", "--json"])
+        self.assertEqual(calls[1], ["rex", "focus", "w-42"])
+        self.assertEqual(len(calls), 2)
+
+    def test_open_watch_subagent_single_and_multiple_helpers(self):
+        # helper 1개 -> --agent 포함, 이름 "서브에이전트 · <helper 이름>"
+        single_card = {
+            "key": "c-sub-1",
+            "title": "카드 제목",
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [],
+            "helpers": [{"kind": "구현", "name": "탐색기", "model": "sonnet-4", "state": "working", "agent_id": "ag-7"}],
+        }
+        state1 = self._state_with_card(single_card, transcript="/tmp/dir/sess-1.jsonl")
+        calls1 = []
+
+        def fake_run1(cmd, **kwargs):
+            calls1.append(cmd)
+            if cmd[:3] == ["rex", "window", "ls"]:
+                return self._proc(cmd, 0, json.dumps({"windows": []}))
+            return self._proc(cmd, 0, "")
+
+        with patch("subprocess.run", side_effect=fake_run1):
+            wwi_rex.open_watch(state1, "s-1", "c-sub-1")
+
+        self.assertEqual(calls1[1][:4], ["rex", "window", "new", "서브에이전트 · 탐색기"])
+        self.assertEqual(calls1[1][4], "--")
+        argv1 = calls1[1][5:]
+        self.assertEqual(argv1[0], "python3")
+        self.assertEqual(Path(argv1[1]).resolve(), (REPO / "watch.py").resolve())
+        self.assertIn("--session-dir", argv1)
+        self.assertEqual(argv1[argv1.index("--session-dir") + 1], "/tmp/dir/sess-1")
+        self.assertIn("--title", argv1)
+        self.assertIn("탐색기", argv1[argv1.index("--title") + 1])
+        self.assertIn("--agent", argv1)
+        self.assertEqual(argv1[argv1.index("--agent") + 1], "ag-7")
+
+        # helper 2개 이상 -> --agent 없음, 이름 40자 이내
+        long_title = "아주긴카드제목입니다마흔글자를훨씬넘어가므로잘려야합니다계속이어지는제목"
+        multi_card = {
+            "key": "c-sub-2",
+            "title": long_title,
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [],
+            "helpers": [
+                {"kind": "구현", "name": "일꾼1", "model": "sonnet-4", "state": "working", "agent_id": "ag-1"},
+                {"kind": "검토", "name": "일꾼2", "model": "sonnet-4", "state": "done", "agent_id": "ag-2"},
+            ],
+        }
+        state2 = self._state_with_card(multi_card, transcript="/tmp/dir/sess-1.jsonl")
+        calls2 = []
+
+        def fake_run2(cmd, **kwargs):
+            calls2.append(cmd)
+            if cmd[:3] == ["rex", "window", "ls"]:
+                return self._proc(cmd, 0, json.dumps({"windows": []}))
+            return self._proc(cmd, 0, "")
+
+        with patch("subprocess.run", side_effect=fake_run2):
+            wwi_rex.open_watch(state2, "s-1", "c-sub-2")
+
+        label2 = calls2[1][3]
+        self.assertTrue(label2.startswith("서브에이전트 · "))
+        self.assertLessEqual(len(label2), 40)
+        argv2 = calls2[1][5:]
+        self.assertNotIn("--agent", argv2)
+
+    def test_open_watch_failure_sets_msg(self):
+        card = {
+            "key": "cli:err",
+            "title": "실패 테스트",
+            "state": "working",
+            "time": "16:00 ~ ",
+            "cells": [],
+            "helpers": [],
+            "cli": {"kind": "codex", "bg": True, "watch": {"argv": ["python3", "watch.py"], "name": "Codex · 실패"}},
+        }
+        state = self._state_with_card(card)
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:3] == ["rex", "window", "ls"]:
+                return self._proc(cmd, 0, json.dumps({"windows": []}))
+            return self._proc(cmd, 1, "", "boom")
+
+        with patch("subprocess.run", side_effect=fake_run):
+            wwi_rex.open_watch(state, "s-1", "cli:err")
+
+        self.assertEqual(state["ui"]["msg"], "탭을 열지 못했습니다")
 
 
 if __name__ == "__main__":

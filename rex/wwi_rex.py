@@ -20,6 +20,7 @@ B, D, BL, G, Y, R, X = "\033[1m", "\033[2m", "\033[34m", "\033[32m", "\033[33m",
 MARK = {"working": G + "●" + X, "busy": G + "●" + X, "blocked": Y + "◆" + X, "idle": D + "○" + X, "done": D + "✓" + X}
 
 NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "agy", "opencodego": "OpenCode"}
+EXTERNAL_KINDS = {"Codex", "Antigravity", "OpenCode", "Copilot", "Relay"}
 WIN = {300: "5시간", 10080: "주", 43200: "월"}
 
 HELP = "클릭 고르기 · 더블클릭 그 칸으로 · 휠 스크롤 · f 따라가기 · q 닫기"
@@ -325,7 +326,10 @@ def _can_watch(card, m):
     helpers = card.get("helpers") or []
     if not helpers:
         return False
-    return helpers[0].get("kind") != "세션" and any(h.get("agent_id") for h in helpers)
+    h0 = helpers[0]
+    # herdr canWatch 와 같다 — 외부 CLI(Codex 등) 맡김은 Claude 대화 기록으로 볼 수 없다
+    return h0.get("kind") != "세션" and h0.get("kind") not in EXTERNAL_KINDS \
+        and any(h.get("agent_id") for h in helpers)
 
 
 def _box_top(mark, mark_plain, title, right, right_plain, cols):
@@ -429,7 +433,8 @@ def _detail_card(state, card, key, m, cols):
             h = next((x for x in helpers if x.get("state") == "working"), helpers[0] if helpers else {})
             now = h.get("now") or ""
         if now:
-            shown = cut(now, max(1, cols - 4))
+            # "지금 · " 접두어(7칸)를 뺀 만큼만 잘라야 상자 오른쪽 테두리가 남는다
+            shown = cut(now, max(1, cols - 11))
             out.append((_box_body(G + "지금" + X + " · " + shown, "지금 · " + shown, cols), ("card", key)))
     else:
         for line in _wrap_hard(clean(card.get("done_text")), cols - 4, cols - 4, 2):
@@ -479,6 +484,18 @@ def _detail(state, sid, m, cols):
     where = state.get("where") or {}
     sess = next((x for x in (state.get("sessions") or []) if x.get("session") == sid), {})
     phases = (m or {}).get("phases") or []
+
+    name = sess.get("name") or sid or ""
+    head = f"━━ {name} "
+    if w(head) > cols:
+        head = f"━━ {cut(name, max(1, cols - 4))} "
+    out = [(B + head + "━" * max(0, cols - w(head)) + X, None)]
+
+    if not m:
+        out.append(("  " + D + "읽는 중…" + X, None))
+        return out
+
+    # 맵이 늦게 도착하면 그때 마지막 단계를 기본으로 고른다(빈 맵에서 0번으로 굳지 않게)
     if ui.get("_phase_sid") != sid:
         ui["_phase_sid"] = sid
         ui["phase"] = len(phases) - 1 if phases else 0
@@ -486,16 +503,6 @@ def _detail(state, sid, m, cols):
         ui["phase"] = max(0, min(int(ui.get("phase") or 0), len(phases) - 1))
     pi = int(ui.get("phase") or 0)
     phase = phases[pi] if 0 <= pi < len(phases) else {}
-
-    name = sess.get("name") or sid or ""
-    head = f"━━ {name} "
-    if w(head) > cols:
-        head = f"━━ {cut(name, max(1, cols - 3))} "
-    out = [(B + head + "━" * max(0, cols - w(head)) + X, None)]
-
-    if not m:
-        out.append(("  " + D + "읽는 중…" + X, None))
-        return out
 
     status = "쉬는 중" if m.get("status") == "idle" else "기다리는 중" if (m.get("status") == "blocked" or m.get("asked")) else "작업 중"
     out.append((f"  {D}{status} · {m.get('days')}일째 · 서브에이전트 {m.get('helpers')}{X}", None))
@@ -529,19 +536,29 @@ def _detail(state, sid, m, cols):
     out.append(("", None))
     out.append((f"{B}지나온 길{X}  {D}최근 것부터{X}", None))
 
-    # 단계 칩 한 줄: 최근 것부터 들어가는 만큼만
+    # 단계 칩 한 줄: 최근 것부터 들어가는 만큼만. done ✓ · working ● · 그 밖 ·
     chips, chip_w = [], 0
     for i in range(len(phases) - 1, -1, -1):
         ph = phases[i]
-        label = f"[{MARK.get(ph.get('state'), '·')} {ph.get('date', '')} {ph.get('name', '')}]"
-        add_w = w(strip_ansi(label)) + (1 if chips else 0)
+        sym = "✓" if ph.get("state") == "done" else "●" if ph.get("state") == "working" else "·"
+        label = f"[{sym} {ph.get('date', '')} {ph.get('name', '')}]"
+        add_w = w(label) + (1 if chips else 0)
         if chip_w + add_w > cols:
             break
         chips.insert(0, (i, label))
         chip_w += add_w
     if chips:
-        raw = " ".join((BL if i == pi else "") + label + (X if i == pi else "") for i, label in chips)
-        out.append((raw, ("phase", chips[0][0])))
+        raw, spans, x = [], [], 0
+        for n, (i, label) in enumerate(chips):
+            if n:
+                raw.append(" ")
+                x += 1
+            start = x
+            raw.append((BL + label + X) if i == pi else label)
+            x += w(label)
+            spans.append((start, x, i))
+        # hit 값은 열 좌표가 없을 때(테스트 등) 쓰는 기본값 — 실제 클릭은 spans 로 칩을 가른다
+        out.append(("".join(raw), ("phase", chips[0][0]), spans))
 
     cards = (phase.get("cards") or [])
     for ci in range(len(cards) - 1, -1, -1):
@@ -578,9 +595,12 @@ def render(state, cols, rows):
     sel = ui.get("sel")
 
     body = []
+    spans_at = {}  # 화면 줄(스크롤 전) -> [(시작 열, 끝 열, 단계 번호)]
 
-    def add(line, hit=None):
+    def add(line, hit=None, spans=None):
         body.append((fit(line, cols), hit))
+        if spans:
+            spans_at[len(body) - 1] = spans
 
     follow = ui.get("follow", True)
     add(f"{B}where was i{X} {D}· {X}" + (f"{BL}따라가는 중{X}" if follow else f"{D}고정{X}"))
@@ -614,8 +634,11 @@ def render(state, cols, rows):
                     add(line, hit)
             # 펼친 상세는 고른 세션 바로 아래에 (칸이 낮아도 스크롤 없이 보이게)
             if picked and ui.get("open"):
-                for line, hit in _detail(state, sel, m or (state.get("maps") or {}).get(sel), cols):
-                    add(line, hit)
+                for item in _detail(state, sel, m or (state.get("maps") or {}).get(sel), cols):
+                    if len(item) == 3:
+                        add(item[0], item[1], item[2])
+                    else:
+                        add(item[0], item[1])
         add("")
 
     max_scroll = max(0, len(body) - (rows - 1))
@@ -639,6 +662,8 @@ def render(state, cols, rows):
             scroll = max(0, min(scroll, max_scroll))
         ui["scroll_to_sel"] = False
     ui["scroll"] = scroll
+    ui["chip_spans"] = {i - scroll: spans for i, spans in spans_at.items()
+                        if 0 <= i - scroll < rows - 1}
     visible = body[scroll:scroll + rows - 1]
     lines = [line for line, _hit in visible]
     hits = {i: hit for i, (_line, hit) in enumerate(visible) if hit}
@@ -704,11 +729,12 @@ def _toggle_card(ui, key):
         cards.add(key)
 
 
-def handle_mouse(state, button, row):
-    """마우스 한 번. row 는 터미널 줄(1부터)이다. rex 는 ui['jump'] 로만 표시한다."""
+def handle_mouse(state, button, row, x=None):
+    """마우스 한 번. row 는 터미널 줄(1부터), x 는 열(0부터, 없으면 줄 단위 기본값). rex 는 ui['jump'] 로만 표시한다."""
     ui = state["ui"]
     try:
         button, row = int(button), int(row)
+        x = None if x is None else int(x)
     except (TypeError, ValueError):
         return
     scroll = int(ui.get("scroll") or 0)
@@ -742,7 +768,13 @@ def handle_mouse(state, button, row):
             conv.add(val)
         return
     if kind == "phase":
-        ui["phase"] = val
+        chosen = val
+        if x is not None:
+            for start, end, i in (ui.get("chip_spans") or {}).get(row - 1) or []:
+                if start <= x < end:
+                    chosen = i
+                    break
+        ui["phase"] = chosen
         return
     if kind == "watch":
         ui["watch"] = val
@@ -991,10 +1023,10 @@ def main():
             data = os.read(fd, 256).decode(errors="ignore")
             events = re.findall(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", data)
             if events:
-                for b, _x, y, kind in events:
+                for b, x, y, kind in events:
                     if int(b) == 0 and kind != "M":
                         continue
-                    handle_mouse(state, int(b), int(y))
+                    handle_mouse(state, int(b), int(y), int(x) - 1)
             elif data.startswith("\x1b["):
                 handle_key(state, data)
             else:

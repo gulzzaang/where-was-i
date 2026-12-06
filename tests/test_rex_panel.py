@@ -613,6 +613,31 @@ class RexPanelDetailTests(unittest.TestCase):
         wwi_rex.handle_key(state, "\r")
         self.assertTrue(state["ui"]["open"])
 
+    def test_phase_defaults_to_last_when_map_arrives_after_first_render(self):
+        now_t = time.time()
+        design_card = self._done_card(key="late-p0", title="설계 초안 작성")
+        impl_card = self._done_card(key="late-p1", title="핵심 로직 구현")
+        phases = [
+            {"name": "설계", "date": "12-01", "done": 1, "total": 1, "state": "done", "goal": "", "cards": [design_card]},
+            {"name": "구현", "date": "12-02", "done": 1, "total": 2, "state": "working", "goal": "", "cards": [impl_card]},
+        ]
+        state = _make_state(
+            sessions=[{"session": "s-1", "name": "세션", "status": "busy", "agent": "claude", "updated": now_t}],
+            maps={},
+            ui={"sel": "s-1", "open": True},
+        )
+
+        # 맵이 아직 없을 때 한 번 그리고 나서 맵이 도착해도 기본은 마지막 단계여야 한다
+        wwi_rex.render(state, 80, 60)
+        self.assertNotIn("_phase_sid", state["ui"])
+        state["maps"]["s-1"] = _sample_map(status="working", phases=phases)
+
+        lines, _ = wwi_rex.render(state, 80, 60)
+        full = "\n".join(strip_ansi(l) for l in lines)
+        self.assertEqual(state["ui"]["phase"], 1)
+        self.assertIn("핵심 로직 구현", full)
+        self.assertNotIn("설계 초안 작성", full)
+
     def test_detail_layout_order_status_progress_and_last_words(self):
         now_t = time.time()
         sessions = [{"session": "s-1", "name": "패널세션", "status": "busy", "agent": "claude", "updated": now_t}]
@@ -821,10 +846,19 @@ class RexPanelDetailTests(unittest.TestCase):
         wwi_rex.handle_mouse(state, 0, chip_row + 1)
         self.assertEqual(state["ui"].get("phase"), 0)
 
-        lines2, _ = wwi_rex.render(state, 80, 60)
+        lines2, hits2 = wwi_rex.render(state, 80, 60)
         full2 = "\n".join(strip_ansi(l) for l in lines2)
         self.assertIn("설계 초안 작성", full2)
         self.assertNotIn("핵심 로직 구현", full2)
+
+        # 열 좌표를 주면 그 자리의 칩(최신 단계로 되돌아가기 포함)을 고른다
+        chip_row2 = next(r for r, v in hits2.items() if v[0] == "phase")
+        chip_line2 = strip_ansi(lines2[chip_row2])
+        for label, expected in (("[● 12-02 구현]", 1), ("[✓ 12-01 설계]", 0)):
+            start_char = chip_line2.index(label)
+            x = vis_width(chip_line2[:start_char]) + 1
+            wwi_rex.handle_mouse(state, 0, chip_row2 + 1, x)
+            self.assertEqual(state["ui"].get("phase"), expected, label)
 
         # 세션을 바꾸면 기본(마지막 단계)으로 돌아가고 그 밖 상태 칩 표식(·) 확인
         wwi_rex.handle_key(state, "j")
@@ -1033,6 +1067,11 @@ class RexPanelDetailTests(unittest.TestCase):
             title="직접 작업",
             helpers=[{"kind": "세션", "name": "세션이 직접", "model": "", "state": "done", "agent_id": "ag-y"}],
         )
+        external_kind_card = self._done_card(
+            key="c-external-kind",
+            title="외부 CLI 작업",
+            helpers=[{"kind": "Codex", "name": "코덱스", "model": "o3", "state": "done", "agent_id": "ag-z"}],
+        )
         phases = [
             {
                 "name": "단계",
@@ -1041,7 +1080,7 @@ class RexPanelDetailTests(unittest.TestCase):
                 "total": 4,
                 "state": "done",
                 "goal": "",
-                "cards": [cli_watch_card, subagent_watch_card, cli_no_watch_card, session_kind_card],
+                "cards": [cli_watch_card, subagent_watch_card, cli_no_watch_card, session_kind_card, external_kind_card],
             }
         ]
         state = _make_state(
@@ -1065,9 +1104,10 @@ class RexPanelDetailTests(unittest.TestCase):
             self.assertEqual(len(sub_w_rows), 1)
             self.assertIn("[탭으로 보기]", plain[sub_w_rows[0]])
 
-            # cli.watch 없음 / kind=="세션" 카드는 watch hit 없음
+            # cli.watch 없음 / kind=="세션" / 외부 CLI(Codex) 맡김 카드는 watch hit 없음
             self.assertNotIn(("watch", "c-cli-nowatch"), hits.values())
             self.assertNotIn(("watch", "c-sess-kind"), hits.values())
+            self.assertNotIn(("watch", "c-external-kind"), hits.values())
 
             # 클릭하면 ui["watch"] 에 key 를 표시만 하고 subprocess 를 부르지 않는다
             wwi_rex.handle_mouse(state, 0, w_rows[0] + 1)
@@ -1184,8 +1224,17 @@ class RexPanelDetailTests(unittest.TestCase):
                 box_rows = [r for r, v in hits.items() if v[0] in ("card", "watch")]
                 self.assertTrue(box_rows, f"cols={cols} 에 카드 상자 줄이 없음")
                 for r in box_rows:
+                    text = strip_ansi(lines[r])
                     lw = wwi_rex.w(wwi_rex.strip_ansi(lines[r]))
-                    self.assertEqual(lw, cols, f"cols={cols} 카드 상자 line {r} 폭 {lw} != {cols}: {strip_ansi(lines[r])!r}")
+                    self.assertEqual(lw, cols, f"cols={cols} 카드 상자 line {r} 폭 {lw} != {cols}: {text!r}")
+                    # 상자 테두리가 잘리지 않았는지도 함께 본다(│ 가 … 로 바뀌면 잡힌다)
+                    if text.startswith("╭"):
+                        self.assertTrue(text.endswith("╮"), f"cols={cols} top line {r}: {text!r}")
+                    elif text.startswith("╰"):
+                        self.assertTrue(text.endswith("╯"), f"cols={cols} bottom line {r}: {text!r}")
+                    else:
+                        self.assertTrue(text.startswith("│"), f"cols={cols} body line {r}: {text!r}")
+                        self.assertTrue(text.endswith("│"), f"cols={cols} body line {r}: {text!r}")
 
 
 class RexPanelOpenWatchTests(unittest.TestCase):

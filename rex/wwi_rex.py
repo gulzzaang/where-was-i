@@ -1111,10 +1111,11 @@ def open_watch(state, sid, key):
         if one and one.get("agent_id"):
             argv += ["--agent", one["agent_id"]]
 
+    name = str(name).strip()  # Rex 는 창 이름 끝 공백을 지운다 — 그대로 두면 같은 창을 못 찾아 또 연다
     try:
         ls = subprocess.run(["rex", "window", "ls", "--json"], capture_output=True, text=True, timeout=5)
         windows = (json.loads(ls.stdout or "{}").get("windows") or []) if ls.returncode == 0 else []
-        found = next((x for x in windows if isinstance(x, dict) and x.get("label") == name), None)
+        found = next((x for x in windows if isinstance(x, dict) and str(x.get("label") or "").strip() == name), None)
         cmd = ["rex", "focus", found.get("window_id")] if found else ["rex", "window", "new", name, "--", *argv]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         if r.returncode != 0:

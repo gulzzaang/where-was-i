@@ -92,18 +92,47 @@ def bar(pct, n=10):
     return col + "█" * full + X + D + "░" * (n - full) + X + f" {pct:>3.0f}%"
 
 
+def win_label(minutes):
+    """창 길이(분)를 이름으로 — 요금제마다 창이 달라서 표에 없으면 길이로 짓는다."""
+    if minutes in WIN:
+        return WIN[minutes]
+    if not isinstance(minutes, (int, float)) or minutes <= 0:
+        return ""
+    if minutes % 1440 == 0:
+        return f"{int(minutes // 1440)}일"
+    if minutes % 60 == 0:
+        return f"{int(minutes // 60)}시간"
+    return f"{int(minutes)}분"
+
+
+def usage_groups(r):
+    """한 provider 를 (이름, [(분, 사용률 또는 None)]) 묶음으로 — 요금제에 있는 창만, 짧은 창부터."""
+    u = r.get("usage") or {}
+    name = NAMES.get(r.get("provider"), r.get("provider"))
+    extra = u.get("extraRateWindows")
+    if r.get("provider") == "antigravity" and extra:
+        groups = {}
+        for item in extra:
+            wdw = item.get("window") or {}
+            sub = "Gemini" if "gemini" in (item.get("id") or "") else "Claude"
+            pct = wdw.get("usedPercent") if item.get("usageKnown", True) else None
+            groups.setdefault(sub, []).append((wdw.get("windowMinutes"), pct))
+        return [(f"{name} {sub}", sorted(ws, key=lambda x: x[0] or 0)) for sub, ws in groups.items()]
+    ws = [(wdw.get("windowMinutes"), wdw.get("usedPercent"))
+          for wdw in (u.get(k) for k in ("primary", "secondary", "tertiary")) if wdw]
+    return [(name, sorted(ws, key=lambda x: x[0] or 0))] if ws else []
+
+
 def usage_lines(rows):
     if not rows:
         return [D + "  사용량 읽는 중…" + X]
     out = []
     for r in rows:
-        u = r.get("usage") or {}
-        name = NAMES.get(r.get("provider"), r.get("provider"))
-        for k in ("primary", "secondary"):
-            wdw = u.get(k)
-            if wdw:
-                label = WIN.get(wdw.get("windowMinutes"), "")
-                out.append(f"  {name:<9}{D}{label}{X}" + " " * (6 - w(label)) + bar(wdw.get("usedPercent")))
+        for name, ws in usage_groups(r):
+            for minutes, pct in ws:
+                label = win_label(minutes)
+                cell = bar(pct) if pct is not None else D + "꺼짐" + X
+                out.append("  " + pad(name, 11) + D + label + X + " " * (6 - w(label)) + cell)
                 name = ""
     return out or [D + "  사용량 읽는 중…" + X]
 

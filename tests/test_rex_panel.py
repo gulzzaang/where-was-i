@@ -477,6 +477,51 @@ class RexUsageLinesTests(unittest.TestCase):
         self.assertIn("\033[33m", lines[1])
 
 
+class RexUsagePlanWindowsTests(unittest.TestCase):
+    def _plain(self, rows):
+        return [strip_ansi(l) for l in wwi_rex.usage_lines(rows)]
+
+    def test_codex_monthly_only_plan_shows_one_month_line(self):
+        rows = [{"provider": "codex", "usage": {"primary": {"windowMinutes": 43200, "usedPercent": 1}, "secondary": None}}]
+        lines = self._plain(rows)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("월", lines[0])
+
+    def test_unknown_window_length_gets_a_name(self):
+        self.assertEqual(wwi_rex.win_label(1440), "1일")
+        self.assertEqual(wwi_rex.win_label(120), "2시간")
+
+    def test_tertiary_window_is_shown(self):
+        rows = [{"provider": "opencodego", "usage": {
+            "primary": {"windowMinutes": 300, "usedPercent": 0},
+            "secondary": {"windowMinutes": 10080, "usedPercent": 0},
+            "tertiary": {"windowMinutes": 43200, "usedPercent": 9}}}]
+        lines = self._plain(rows)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("월", lines[2])
+
+    def test_agy_shows_5h_and_weekly_per_model_group(self):
+        def item(i, m, pct, known=True):
+            return {"id": i, "usageKnown": known, "window": {"windowMinutes": m, "usedPercent": pct}}
+        rows = [{"provider": "antigravity", "usage": {
+            "primary": {"windowMinutes": 10080, "usedPercent": 8},
+            "secondary": {"windowMinutes": 10080, "usedPercent": 100},
+            "extraRateWindows": [
+                item("antigravity-quota-summary-gemini-5h", 300, 11),
+                item("antigravity-quota-summary-gemini-weekly", 10080, 8),
+                item("antigravity-quota-summary-3p-5h", 300, 0, known=False),
+                item("antigravity-quota-summary-3p-weekly", 10080, 100)]}}]
+        lines = self._plain(rows)
+        self.assertEqual(len(lines), 4)
+        self.assertIn("agy Gemini", lines[0])
+        self.assertIn("5시간", lines[0])
+        self.assertIn("11%", lines[0])
+        self.assertIn("주", lines[1])
+        self.assertIn("agy Claude", lines[2])
+        self.assertIn("꺼짐", lines[2])
+        self.assertIn("100%", lines[3])
+
+
 class HookRexBlockMetaTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="wwi-rex-hook-")

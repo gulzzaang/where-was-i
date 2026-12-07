@@ -203,8 +203,8 @@ def collect_codex():
     if not isinstance(rate_limits, dict):
         raise UsageError("codex 사용량 응답에 rateLimits 가 없습니다")
 
-    primary = _codex_window(rate_limits.get("primary"), "5시간")
-    secondary = _codex_window(rate_limits.get("secondary"), "주간")
+    primary = _codex_window(rate_limits.get("primary"), "첫 번째 창")
+    secondary = _codex_window(rate_limits.get("secondary"), "두 번째 창")
     if primary is None and secondary is None:
         return None
     return {

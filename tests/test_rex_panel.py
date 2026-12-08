@@ -477,6 +477,35 @@ class RexUsageLinesTests(unittest.TestCase):
         self.assertIn("\033[33m", lines[1])
 
 
+class RexUsageResetTests(unittest.TestCase):
+    def test_reset_label_within_a_day_shows_time_left(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(wwi_rex.reset_label("2026-12-08T09:43:00Z", now), "1시간 43분 뒤")
+        self.assertEqual(wwi_rex.reset_label("2026-12-08T08:25:00Z", now), "25분 뒤")
+        self.assertEqual(wwi_rex.reset_label("2026-12-08T10:00:00Z", now), "2시간 뒤")
+
+    def test_reset_label_over_a_day_shows_date(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc).timestamp()
+        out = wwi_rex.reset_label("2026-12-10T02:00:00Z", now)
+        self.assertRegex(out, r"^12/1[01] \d\d:\d\d$")
+
+    def test_reset_label_missing_or_past_is_empty(self):
+        self.assertEqual(wwi_rex.reset_label(None), "")
+        self.assertEqual(wwi_rex.reset_label("2000-01-01T00:00:00Z"), "")
+        self.assertEqual(wwi_rex.reset_label("not a date"), "")
+
+    def test_usage_line_shows_reset_after_bar(self):
+        import time as _t
+        from datetime import datetime, timezone
+        iso = datetime.fromtimestamp(_t.time() + 3 * 3600 + 90, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = [{"provider": "claude", "usage": {"primary": {"windowMinutes": 300, "usedPercent": 20, "resetsAt": iso}}}]
+        line = strip_ansi(wwi_rex.usage_lines(rows)[0])
+        self.assertIn("20%", line)
+        self.assertIn("3시간 1분 뒤", line)
+
+
 class RexUsagePlanWindowsTests(unittest.TestCase):
     def _plain(self, rows):
         return [strip_ansi(l) for l in wwi_rex.usage_lines(rows)]

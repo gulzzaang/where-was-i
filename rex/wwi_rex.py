@@ -106,7 +106,7 @@ def win_label(minutes):
 
 
 def usage_groups(r):
-    """한 provider 를 (이름, [(분, 사용률 또는 None)]) 묶음으로 — 요금제에 있는 창만, 짧은 창부터."""
+    """한 provider 를 (이름, [(분, 사용률 또는 None, 리셋 ISO 또는 None)]) 묶음으로 — 요금제에 있는 창만, 짧은 창부터."""
     u = r.get("usage") or {}
     name = NAMES.get(r.get("provider"), r.get("provider"))
     extra = u.get("extraRateWindows")
@@ -116,11 +116,30 @@ def usage_groups(r):
             wdw = item.get("window") or {}
             sub = "Gemini" if "gemini" in (item.get("id") or "") else "Claude"
             pct = wdw.get("usedPercent") if item.get("usageKnown", True) else None
-            groups.setdefault(sub, []).append((wdw.get("windowMinutes"), pct))
+            groups.setdefault(sub, []).append((wdw.get("windowMinutes"), pct, wdw.get("resetsAt")))
         return [(f"{name} {sub}", sorted(ws, key=lambda x: x[0] or 0)) for sub, ws in groups.items()]
-    ws = [(wdw.get("windowMinutes"), wdw.get("usedPercent"))
+    ws = [(wdw.get("windowMinutes"), wdw.get("usedPercent"), wdw.get("resetsAt"))
           for wdw in (u.get(k) for k in ("primary", "secondary", "tertiary")) if wdw]
     return [(name, sorted(ws, key=lambda x: x[0] or 0))] if ws else []
+
+
+def reset_label(iso, now=None):
+    """리셋 시각을 짧게 — 하루 안이면 「1시간 43분 뒤」, 넘으면 「12/10 11:00」(이 맥 시간대)."""
+    if not iso:
+        return ""
+    try:
+        from datetime import datetime
+        t = datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return ""
+    m = int((t - (time.time() if now is None else now)) // 60)
+    if m < 0:
+        return ""
+    if m < 60:
+        return f"{m}분 뒤"
+    if m < 1440:
+        return f"{m // 60}시간 {m % 60}분 뒤" if m % 60 else f"{m // 60}시간 뒤"
+    return time.strftime("%m/%d %H:%M", time.localtime(t))
 
 
 def usage_lines(rows):
@@ -129,10 +148,12 @@ def usage_lines(rows):
     out = []
     for r in rows:
         for name, ws in usage_groups(r):
-            for minutes, pct in ws:
+            for minutes, pct, resets in ws:
                 label = win_label(minutes)
                 cell = bar(pct) if pct is not None else D + "꺼짐" + X
-                out.append("  " + pad(name, 11) + D + label + X + " " * (6 - w(label)) + cell)
+                when = reset_label(resets) if pct is not None else ""
+                tail = "  " + D + when + X if when else ""
+                out.append("  " + pad(name, 11) + D + label + X + " " * (6 - w(label)) + cell + tail)
                 name = ""
     return out or [D + "  사용량 읽는 중…" + X]
 

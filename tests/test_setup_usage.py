@@ -156,6 +156,44 @@ class UseUsageStatusTests(unittest.TestCase):
         self.assertEqual(res, "no-host")
         self.assertEqual(json.dumps(layout, sort_keys=True, ensure_ascii=False), before)
 
+    def test_appends_usage_block_to_work_column_when_workspace_status_missing(self):
+        # Herdr 0.1.21 기본 레이아웃: workspace-status 가 없으면 work column 맨 끝에 cli-usage 블록을 붙인다
+        layout = {
+            "id": "root",
+            "type": "row",
+            "children": [
+                {"id": "sidebar", "type": "column", "children": []},
+                {
+                    "id": "work",
+                    "type": "column",
+                    "children": [
+                        {"id": "tabs", "type": "block", "size": {"px": 46}, "content": {"mod": "sheet-tabs"}},
+                        {"id": "work-body", "type": "row", "children": [{"id": "main", "type": "block"}]},
+                        {"id": "work-bottom", "type": "row", "size": {"px": 8}, "children": []},
+                    ],
+                },
+            ],
+        }
+        expected_block = {
+            "id": "status-usage",
+            "type": "block",
+            "size": {"px": 26},
+            "content": {"mod": "cli-usage"},
+        }
+
+        first = herdr_setup.use_usage_status(layout)
+        self.assertEqual(first, "changed")
+        work_children = layout["children"][1]["children"]
+        self.assertEqual(len(work_children), 4)
+        self.assertEqual([c["id"] for c in work_children], ["tabs", "work-body", "work-bottom", "status-usage"])
+        self.assertEqual(work_children[-1], expected_block)
+        after_first = json.dumps(layout, sort_keys=True, ensure_ascii=False)
+
+        second = herdr_setup.use_usage_status(layout)
+        self.assertEqual(second, "exists")
+        self.assertEqual(len(layout["children"][1]["children"]), 4)
+        self.assertEqual(json.dumps(layout, sort_keys=True, ensure_ascii=False), after_first)
+
 
 class InstallUsageTests(unittest.TestCase):
     def setUp(self):

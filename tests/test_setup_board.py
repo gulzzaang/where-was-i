@@ -143,6 +143,55 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertEqual(res, "no-host")
         self.assertEqual(json.dumps(layout, sort_keys=True, ensure_ascii=False), before)
 
+    def test_use_merged_agents_replaces_sheet_side_agents_and_second_call_exists(self):
+        # Herdr 0.1.21 기본 레이아웃: sheet-side(part=agents) 블록을 합친 목록으로 바꾼다
+        layout = self._sidebar_layout([
+            {
+                "id": "spaces",
+                "type": "block",
+                "size": {"weight": 1},
+                "min": 90,
+                "content": {"mod": "sheet-side", "props": {"part": "spaces"}},
+            },
+            {
+                "id": "agents",
+                "type": "block",
+                "size": {"weight": 1},
+                "min": 90,
+                "content": {"mod": "sheet-side", "props": {"part": "agents"}},
+            },
+        ])
+
+        first = herdr_setup.use_merged_agents(layout)
+        self.assertEqual(first, "changed")
+        children = layout["children"][0]["children"]
+        self.assertEqual(children[0]["content"], {"mod": "sheet-side", "props": {"part": "spaces"}})
+        self.assertEqual(children[1]["id"], "agents")
+        self.assertEqual(children[1]["content"], {"mod": "where-was-i-agents"})
+        self.assertEqual(children[1]["size"], {"weight": 1.6})
+        self.assertEqual(children[1]["min"], 90)
+        after_first = json.dumps(layout, sort_keys=True, ensure_ascii=False)
+
+        second = herdr_setup.use_merged_agents(layout)
+        self.assertEqual(second, "exists")
+        self.assertEqual(json.dumps(layout, sort_keys=True, ensure_ascii=False), after_first)
+
+    def test_use_merged_agents_sheet_side_spaces_only_returns_no_host(self):
+        layout = self._sidebar_layout([
+            {
+                "id": "spaces",
+                "type": "block",
+                "size": {"weight": 1},
+                "min": 90,
+                "content": {"mod": "sheet-side", "props": {"part": "spaces"}},
+            },
+        ])
+        before = json.dumps(layout, sort_keys=True, ensure_ascii=False)
+
+        res = herdr_setup.use_merged_agents(layout)
+        self.assertEqual(res, "no-host")
+        self.assertEqual(json.dumps(layout, sort_keys=True, ensure_ascii=False), before)
+
     def test_agents_base_changed(self):
         base = Path(self.tmp) / "BASE.sha256"
         js = Path(self.tmp) / "main.js"
@@ -188,6 +237,37 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertEqual(changed2, [])
         self.assertEqual(os.path.getmtime(dst / "mod.json"), past)
         self.assertEqual(os.path.getmtime(dst / "main.js"), past)
+
+    def test_copy_mod_copies_all_js_skips_non_js_and_replaces_pmap_only_in_main(self):
+        src = Path(self.tmp) / "src-multi"
+        dst = Path(self.tmp) / "dst-multi"
+        src.mkdir()
+        (src / "mod.json").write_text('{ "place": "none", "title": "Agents" }', encoding="utf-8")
+        (src / "main.js").write_text('const P = "__WWI_PMAP__";\n', encoding="utf-8")
+        (src / "tabnames.js").write_text('export const KEEP = "__WWI_PMAP__";\n', encoding="utf-8")
+        (src / "x.d.ts").write_text("export {};\n", encoding="utf-8")
+        (src / "jsconfig.json").write_text('{"compilerOptions":{}}\n', encoding="utf-8")
+        (src / "BASE.sha256").write_text("deadbeef\n", encoding="utf-8")
+
+        pmap_path = "/tmp/fake-repo/pmap.py"
+        changed1 = herdr_setup.copy_mod(str(src), str(dst), pmap_path)
+        self.assertEqual(len(changed1), 3)
+        self.assertEqual(set(changed1), {"mod.json", "main.js", "tabnames.js"})
+        self.assertEqual((dst / "mod.json").read_text(encoding="utf-8"), '{ "place": "none", "title": "Agents" }')
+        self.assertEqual((dst / "main.js").read_text(encoding="utf-8"), f'const P = "{pmap_path}";\n')
+        self.assertEqual((dst / "tabnames.js").read_text(encoding="utf-8"), 'export const KEEP = "__WWI_PMAP__";\n')
+        self.assertFalse((dst / "x.d.ts").exists())
+        self.assertFalse((dst / "jsconfig.json").exists())
+        self.assertFalse((dst / "BASE.sha256").exists())
+
+        past = time.time() - 100
+        for name in ("mod.json", "main.js", "tabnames.js"):
+            os.utime(dst / name, (past, past))
+
+        changed2 = herdr_setup.copy_mod(str(src), str(dst), pmap_path)
+        self.assertEqual(changed2, [])
+        for name in ("mod.json", "main.js", "tabnames.js"):
+            self.assertEqual(os.path.getmtime(dst / name), past)
 
     def test_constants_and_keys_for_merged_agents(self):
         self.assertEqual(herdr_setup.AGENTS_SRC, os.path.join(herdr_setup.REPO, "herdr-mod", "where-was-i-agents"))

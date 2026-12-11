@@ -131,7 +131,7 @@ def _find_sheet_side_part(n, part):
 
 
 def copy_mod(src, dst, pmap_path):
-    """mod.json 과 바로 아래 *.js 를 설치 자리에 쓴다(main.js 만 경로 치환). 내용이 같은 파일은 다시 쓰지 않는다."""
+    """mod.json · 바로 아래 *.js · 하위 폴더 *.svg 를 설치 자리에 쓴다(main.js 만 경로 치환). 내용이 같은 파일은 다시 쓰지 않는다."""
     os.makedirs(dst, exist_ok=True)
     names = []
     for name in ("mod.json", "main.js"):
@@ -141,6 +141,12 @@ def copy_mod(src, dst, pmap_path):
     for name in sorted(os.listdir(src)):
         if name.endswith(".js") and name != "main.js" and os.path.isfile(os.path.join(src, name)):
             names.append(name)
+    # 하위 폴더의 *.svg(사용량 동그라미 같은 그림)도 같은 자리로
+    for sub in sorted(os.listdir(src)):
+        if os.path.isdir(os.path.join(src, sub)):
+            for name in sorted(os.listdir(os.path.join(src, sub))):
+                if name.endswith(".svg"):
+                    names.append(os.path.join(sub, name))
     changed = []
     for name in names:
         with open(os.path.join(src, name), encoding="utf-8") as f:
@@ -148,6 +154,7 @@ def copy_mod(src, dst, pmap_path):
         if name == "main.js":
             text = text.replace("__WWI_PMAP__", pmap_path)
         path = os.path.join(dst, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         old = None
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:

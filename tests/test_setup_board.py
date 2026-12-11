@@ -526,3 +526,24 @@ class SetupMergedAgentsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CopyModSvgTests(unittest.TestCase):
+    def test_copy_mod_copies_subfolder_svgs(self):
+        tmp = Path(tempfile.mkdtemp(prefix="wwi-svg-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        src, dst = tmp / "src", tmp / "dst"
+        (src / "rings").mkdir(parents=True)
+        (src / "mod.json").write_text("{}", encoding="utf-8")
+        (src / "main.js").write_text("// x", encoding="utf-8")
+        (src / "rings" / "50.svg").write_text("<svg/>", encoding="utf-8")
+        (src / "rings" / "note.txt").write_text("no", encoding="utf-8")
+        changed = herdr_setup.copy_mod(str(src), str(dst), "/p/pmap.py")
+        self.assertIn(os.path.join("rings", "50.svg"), changed)
+        self.assertTrue((dst / "rings" / "50.svg").exists())
+        self.assertFalse((dst / "rings" / "note.txt").exists())
+        self.assertEqual(herdr_setup.copy_mod(str(src), str(dst), "/p/pmap.py"), [])
+
+    def test_usage_mod_ships_21_rings(self):
+        rings = REPO / "herdr-mod" / "cli-usage" / "rings"
+        self.assertEqual(sorted(int(p.stem) for p in rings.glob("*.svg")), list(range(0, 101, 5)))

@@ -117,14 +117,34 @@ def _find_block(n, mod):
     return None
 
 
+def _find_sheet_side_part(n, part):
+    """content.mod 가 sheet-side 이고 content.props.part 가 part 인 블록을 찾는다(herdr 0.1.21 기본 레이아웃)."""
+    if isinstance(n, dict):
+        content = n.get("content") or {}
+        if content.get("mod") == "sheet-side" and (content.get("props") or {}).get("part") == part:
+            return n
+        for c in n.get("children") or []:
+            r = _find_sheet_side_part(c, part)
+            if r:
+                return r
+    return None
+
+
 def copy_mod(src, dst, pmap_path):
-    """mod.json · main.js 를 설치 자리에 쓴다(경로 치환). 내용이 같은 파일은 다시 쓰지 않는다."""
+    """mod.json 과 바로 아래 *.js 를 설치 자리에 쓴다(main.js 만 경로 치환). 내용이 같은 파일은 다시 쓰지 않는다."""
     os.makedirs(dst, exist_ok=True)
+    names = []
+    for name in ("mod.json", "main.js"):
+        if os.path.isfile(os.path.join(src, name)):
+            names.append(name)
+    for name in sorted(os.listdir(src)):
+        if name.endswith(".js") and name != "main.js" and os.path.isfile(os.path.join(src, name)):
+            names.append(name)
     changed = []
-    for name, replace_pmap in (("mod.json", False), ("main.js", True)):
+    for name in names:
         with open(os.path.join(src, name), encoding="utf-8") as f:
             text = f.read()
-        if replace_pmap:
+        if name == "main.js":
             text = text.replace("__WWI_PMAP__", pmap_path)
         path = os.path.join(dst, name)
         old = None
@@ -164,7 +184,7 @@ def use_merged_agents(layout):
                 strip_board_blocks(c)
 
     strip_board_blocks(layout)
-    host = _find_block(layout, "agents")
+    host = _find_block(layout, "agents") or _find_sheet_side_part(layout, "agents")
     if host:
         host["content"] = {"mod": "where-was-i-agents"}
         host["size"] = {"weight": 1.6}
@@ -184,20 +204,27 @@ def use_usage_status(layout):
     if _find_block(layout, "cli-usage"):
         return "exists"
     host = _find_block(layout, "workspace-status")
-    if not host:
-        return "no-host"
-    row = {
-        "id": host.get("id"),
-        "type": "row",
-        "size": host.get("size"),
-        "children": [
-            {"id": "status-main", "type": "block", "content": {"mod": "workspace-status"}, "size": {"px": 470}},
-            {"id": "status-usage", "type": "block", "content": {"mod": "cli-usage"}, "size": {"weight": 1}},
-        ],
-    }
-    host.clear()
-    host.update(row)
-    return "changed"
+    if host:
+        row = {
+            "id": host.get("id"),
+            "type": "row",
+            "size": host.get("size"),
+            "children": [
+                {"id": "status-main", "type": "block", "content": {"mod": "workspace-status"}, "size": {"px": 470}},
+                {"id": "status-usage", "type": "block", "content": {"mod": "cli-usage"}, "size": {"weight": 1}},
+            ],
+        }
+        host.clear()
+        host.update(row)
+        return "changed"
+    # herdr 0.1.21 이후 기본 레이아웃: 상태줄 대신 오른쪽 작업 칸(work column) 맨 끝에 붙인다
+    work = find(layout, "work")
+    if work and work.get("type") == "column":
+        work.setdefault("children", []).append(
+            {"id": "status-usage", "type": "block", "size": {"px": 26}, "content": {"mod": "cli-usage"}}
+        )
+        return "changed"
+    return "no-host"
 
 
 def agents_base_changed(base_path=AGENTS_BASE, herdr_js=HERDR_AGENTS_JS):

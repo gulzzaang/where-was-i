@@ -7,8 +7,8 @@ const MAX_NAME = 24;
 
 // 탭 이름에 붙일 세션 이름. 24자가 넘으면 … 로 자른다.
 function labelName(name) {
-  const s = name || "-";
-  return s.length <= MAX_NAME ? s : s.slice(0, 23) + "…";
+  const s = Array.from(name || "-");  // 코드 포인트로 센다(이모지가 반으로 끊기지 않게)
+  return s.length <= MAX_NAME ? s.join("") : s.slice(0, 23).join("") + "…";
 }
 
 // 이 탭의 Claude 에이전트인가. app 이 없으면 세션 이름을 읽은(address 가 info 에 있는) 것만.

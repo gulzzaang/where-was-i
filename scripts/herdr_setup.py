@@ -135,8 +135,9 @@ def copy_mod(src, dst, pmap_path):
     os.makedirs(dst, exist_ok=True)
     names = []
     for name in ("mod.json", "main.js"):
-        if os.path.isfile(os.path.join(src, name)):
-            names.append(name)
+        if not os.path.isfile(os.path.join(src, name)):
+            raise FileNotFoundError(os.path.join(src, name))  # 빠지면 설치가 성공처럼 끝나지 않게 멈춘다
+        names.append(name)
     for name in sorted(os.listdir(src)):
         if name.endswith(".js") and name != "main.js" and os.path.isfile(os.path.join(src, name)):
             names.append(name)

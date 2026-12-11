@@ -80,7 +80,7 @@ export default class CliUsage extends View {
     const color = (used) => used >= 80 ? t.blocked : used >= 50 ? t.working : t.foreground;
     // 숫자는 또렷하게, % 는 작게, 앞에 채워지는 동그라미
     // 동그라미: 쓴 만큼 채운 고리 그림(rings/0~100, 5% 단위)을 색으로 칠한다. 0 이 아니면 최소 5
-    const ring = (used) => svg(`mods/cli-usage/rings/${used > 0 ? Math.min(100, Math.max(5, Math.round(used / 5) * 5)) : 0}.svg`).size(12).flex_none().text_color(color(used));
+    const ring = (used) => svg(`mods/cli-usage/rings/${used > 0 ? Math.min(100, Math.max(5, Math.round(used / 5) * 5)) : 0}.svg`).size(16).flex_none().text_color(color(used));
     const pct = (used) => h_flex().gap(3).items_center().child(ring(used))
       .child(h_flex().items_baseline().child(div().text_color(color(used)).child(String(used))).child(div().text_size(9.5).text_color(t.dim).child("%")));
     const row = h_flex().id("cli-usage").size_full().px(12).gap(14).items_center().justify_end().overflow_hidden()

@@ -30,3 +30,20 @@ class CliModsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentsFourGroupsTests(unittest.TestCase):
+    """12-11: 왼쪽 목록은 네 묶음만 — herdr 기본 목록을 따로 그리지 않는다."""
+
+    def test_four_groups_and_no_base_list(self):
+        src = AGENTS_JS.read_text(encoding="utf-8")
+        for label in ('"기다리는 중"', '"작업 중"', '"완료"', '"대기"'):
+            self.assertIn(label, src)
+        self.assertIn('done: "done"', src)
+        self.assertIn('idle: "idle"', src)
+        self.assertNotIn("wwi-sep", src)  # 기본 목록과 나누던 선
+        self.assertNotIn("ag-sort", src)  # 기본 목록 정렬 버튼
+
+    def test_strips_tab_status_prefix_from_row_name(self):
+        src = AGENTS_JS.read_text(encoding="utf-8")
+        self.assertIn("stripTabStatus", src)

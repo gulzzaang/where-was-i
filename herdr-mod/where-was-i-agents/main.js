@@ -10,8 +10,12 @@ import { planTabNames, nextOurs } from "./tabnames.js";
 // 설치 스크립트가 __WWI_PMAP__ 를 저장소의 pmap.py 경로로 바꿔 넣는다
 const WWI_PMAP_PATH = "__WWI_PMAP__";
 const WWI_PMAP = WWI_PMAP_PATH.startsWith("__") ? `${home()}/Documents/where-was-i/pmap.py` : WWI_PMAP_PATH;
-const WWI_GROUP = { blocked: "wait", done: "wait", working: "work" };
-const WWI_GROUPS = [{ id: "wait", label: "기다리는 중" }, { id: "work", label: "작업 중" }];
+// 모든 세션을 네 묶음으로 — herdr 기본 목록은 따로 그리지 않는다(12-11, 줄마다 하는 일이 보여야 해서)
+const WWI_GROUP = { blocked: "wait", working: "work", done: "done", idle: "idle" };
+const WWI_GROUPS = [{ id: "wait", label: "기다리는 중" }, { id: "work", label: "작업 중" }, { id: "done", label: "완료" }, { id: "idle", label: "대기" }];
+const WWI_ORDER = Object.fromEntries(WWI_GROUPS.map((g, i) => [g.id, i]));
+// 탭 이름에 붙인 상태 머리(tabnames.js)는 목록 이름에서 뗀다 — 묶음이 이미 상태를 말한다
+const stripTabStatus = (s) => (s ?? "").replace(/^(?:\? 허락 기다림|▶ 작업 중) · /, "");
 function wwiAgo(ms) {
   const m = Math.floor(ms / 60000);
   if (m < 1) return "방금";
@@ -171,7 +175,8 @@ export default class Agents extends View {
       if (i?.bg && a.status !== "blocked") return i.bg.since;
       return this.changed[a.address]?.at ?? i?.since ?? Date.now();
     };
-    const w = agents().filter((a) => WWI_GROUP[this.effStatus(a)] === "wait")
+    // 허락을 기다리거나, 끝났는데 아직 안 본 칸
+    const w = agents().filter((a) => ["blocked", "done"].includes(this.effStatus(a)))
       .sort((x, y) => {
         const sx = this.effStatus(x), sy = this.effStatus(y);
         return sx !== sy ? (sx === "blocked" ? -1 : 1) : at(x) - at(y);
@@ -204,11 +209,11 @@ export default class Agents extends View {
       if (i?.bg && a.status !== "blocked") return i.bg.since;
       return this.changed[a.address]?.at ?? i?.since ?? now;
     };
+    // 기다리는 중 · 작업 중은 오래된 것이 위, 완료 · 대기는 최근 것이 위
     const sorted = list.filter((a) => WWI_GROUP[this.effStatus(a)]).sort((x, y) => {
-      const sx = this.effStatus(x), sy = this.effStatus(y);
-      if (WWI_GROUP[sx] !== WWI_GROUP[sy]) return WWI_GROUP[sx] === "wait" ? -1 : 1;
-      if (sx !== sy) return sx === "blocked" ? -1 : 1;
-      return at(x) - at(y);
+      const gx = WWI_GROUP[this.effStatus(x)], gy = WWI_GROUP[this.effStatus(y)];
+      if (gx !== gy) return WWI_ORDER[gx] - WWI_ORDER[gy];
+      return gx === "done" || gx === "idle" ? at(y) - at(x) : at(x) - at(y);
     });
     const badge = (a) => {
       const st = this.effStatus(a);
@@ -576,15 +581,12 @@ export default class Agents extends View {
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
     const wwiName = (a) => {
-      const l = label(a) || "";
+      const l = stripTabStatus(label(a));
       return /^\d+$/.test(l) || !l ? this.info?.[a.address]?.name || a.program?.name || l : l;
     };
     const rows = collapsed
       ? list.flatMap(withKids)
-      : [...this.wwiRows(t, list, wwiName, now),
-         // 아래는 herdr 기본 목록 그대로 — 위 묶음과 나눠 보이게 선 하나
-         div().id("wwi-sep").mx(8).mt(10).mb(2).h(1).flex_none().bg(t.border),
-         ...groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))])];
+      : this.wwiRows(t, list, wwiName, now);
 
     return v_flex()
       .size_full()
@@ -603,17 +605,7 @@ export default class Agents extends View {
             .flex_none()
             .items_center()
             .justify_between()
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
-            .child(
-              div()
-                .id("ag-sort")
-                .text_size(11)
-                .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "where-was-i-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-                .tooltip(`Sort agents: ${sort.label}`)
-                .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
-            ),
+            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents")),
         ),
       )
       .when(list.length === 0 && !collapsed, (el) =>

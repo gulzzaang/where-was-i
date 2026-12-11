@@ -1,6 +1,6 @@
 // CLI 사용량 — 저장소의 usage.py 가 모은 값(CodexBar 와 같은 JSON 모양)을 상태줄 한 줄로 보여 준다.
 // 이 맥에 있고 쓴 기록이 있는 CLI 만 나온다. 5분마다, 클릭하면 바로 다시 읽는다.
-import { View, div } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, theme } from "herdr";
 
@@ -8,6 +8,13 @@ import { exec, theme } from "herdr";
 const USAGE = "__WWI_PMAP__".replace(/pmap\.py$/, "usage.py");
 const NAMES = { claude: "Claude", codex: "Codex", antigravity: "agy", opencodego: "OpenCode", opencode: "OpenCode", gemini: "Gemini", copilot: "Copilot" };
 const HIDE = new Set(["copilot"]);
+// 이름 대신 herdr 에 든 아이콘을 쓴다 — tint 는 한 색 글리프(svg), 아니면 그림(image)
+const ICONS = {
+  claude: { path: "icons/claude.svg", tint: false }, codex: { path: "icons/codex.svg", tint: false },
+  antigravity: { path: "icons/antigravity.svg", tint: false }, opencodego: { path: "icons/opencode.svg", tint: true },
+  opencode: { path: "icons/opencode.svg", tint: true }, gemini: { path: "icons/gemini.svg", tint: true },
+  copilot: { path: "icons/copilot.svg", tint: true },
+};
 // agy 는 창 두 개가 모델 묶음이다(primary = Gemini, secondary = Claude·GPT).
 const AGY = { primary: "Gemini", secondary: "Claude" };
 
@@ -56,7 +63,7 @@ export default class CliUsage extends View {
             used: Math.round(u[k].usedPercent ?? 0),
             reset: u[k].resetsAt,
           }).filter(Boolean);
-          return { name: NAMES[p.provider] || p.provider, parts, error: p.error ? String(p.error.message || p.error) : "" };
+          return { name: NAMES[p.provider] || p.provider, icon: ICONS[p.provider], parts, error: p.error ? String(p.error.message || p.error) : "" };
         });
         this.err = this.rows.length ? "" : (r.stderr || "값 없음").trim().slice(0, 200);
                 this.at = new Date();
@@ -70,28 +77,34 @@ export default class CliUsage extends View {
 
   render() {
     const t = theme();
-    const color = (used) => used >= 80 ? t.blocked : used >= 50 ? t.working : (t.ansi2 || t.done);
-    // 작은 막대: 회색 바탕에 쓴 만큼 색을 채운다
-    const bar = (used) => div().w(12).h(3).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(1, Math.round(12 * Math.min(used, 100) / 100))).bg(color(used)));
-    const row = h_flex().id("cli-usage").size_full().px(10).gap(10).items_center().justify_end().overflow_hidden()
+    const color = (used) => used >= 80 ? t.blocked : used >= 50 ? t.working : t.foreground;
+    // 숫자는 또렷하게, % 는 작게 — 막대는 쓰지 않는다
+    const pct = (used) => h_flex().items_baseline().child(div().text_color(color(used)).child(String(used))).child(div().text_size(9.5).text_color(t.dim).child("%"));
+    const row = h_flex().id("cli-usage").size_full().px(12).gap(14).items_center().justify_end().overflow_hidden()
       .bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
-      .on_click((_e, cx) => this.load(cx));
+      .child(div().flex_none().text_color(t.dim).child("사용"));
     if (!this.rows) return row.child(div().text_color(t.dim).child(this.busy ? "사용량 읽는 중…" : (this.err || "사용량 없음")));
     for (const r of this.rows) {
       const tip = r.error ? `${r.name}: ${r.error}` :
         r.parts.map((p) => `${r.name} ${p.group ? p.group + " " : ""}${p.label} ` + (p.used === null ? "지금은 적용 안 됨" : `${p.used}% 사용 · 초기화 ${when(p.reset)}`)).join("\n");
-      let item = h_flex().flex_none().id(`u-${r.name}`).gap(3).items_center().tooltip(tip).child(div().text_color(t.foreground).child(r.name));
-      if (r.error || !r.parts.length) item = item.child(div().text_color(t.dim).child("?"));
+      const pic = r.icon ? (r.icon.tint ? svg(r.icon.path).size(13).flex_none().text_color(t.foreground) : image(r.icon.path).w(13).h(13).flex_none()) : div().text_color(t.foreground).child(r.name);
+      let item = h_flex().flex_none().id(`u-${r.name}`).gap(4).items_center().tooltip(tip).child(div().mr(1).child(pic));
+      if (r.error || !r.parts.length) item = item.child(div().text_color(t.dim).child("--"));
       r.parts.forEach((p, i) => {
-        if (p.group && p.group !== r.parts[i - 1]?.group) item = item.child(div().ml(i ? 6 : 0).text_color(t.muted).child(p.group));
-        item = item.child(div().ml(i ? 4 : 0).text_color(t.dim).child(p.label));
-        item = p.used === null ? item.child(div().text_color(t.dim).child("–"))
-          : item.child(bar(p.used)).child(div().text_color(color(p.used)).child(`${p.used}%`));
+        if (i) item = item.child(div().mx(1).text_color(t.border).child("·"));
+        if (p.group && p.group !== r.parts[i - 1]?.group) item = item.child(div().text_color(t.muted).child(p.group));
+        item = item.child(div().text_color(t.dim).child(p.label));
+        item = item.child(p.used === null ? div().text_color(t.dim).child("--") : pct(p.used));
       });
       row.child(item);
     }
     const age = this.at ? Math.round((Date.now() - this.at) / 60000) : null;
-    row.tooltip(`${age ? age + "분 전" : "방금"} 읽음 · 클릭하면 다시 읽습니다 · 값은 where-was-i usage.py 가 각 CLI 에서 직접 가져옵니다`);
-    return this.busy ? row.child(div().text_color(t.dim).child("↻")) : row;
+    // 오른쪽 끝 다시 읽기 — 줄 어디를 눌러도 되지만 자리를 보여 준다
+    row.child(div().id("u-reload").flex_none().px(3).rounded(4).cursor_pointer().text_color(t.dim)
+      .hover((el) => el.bg(t.hover).text_color(t.foreground))
+      .tooltip(`${age ? age + "분 전" : "방금"} 읽음 · 누르면 다시 읽습니다 · 값은 where-was-i usage.py 가 각 CLI 에서 직접 가져옵니다`)
+      .on_click((_e, cx) => this.load(cx))
+      .child(this.busy ? "…" : "↻"));
+    return row;
   }
 }

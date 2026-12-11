@@ -5,6 +5,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, home, nextCommand } from "herdr";
+import { planTabNames, nextOurs } from "./tabnames.js";
 
 // 설치 스크립트가 __WWI_PMAP__ 를 저장소의 pmap.py 경로로 바꿔 넣는다
 const WWI_PMAP_PATH = "__WWI_PMAP__";
@@ -128,7 +129,14 @@ export default class Agents extends View {
     if (this.infoBusy || Date.now() - this.lastRender > 45000 || window()?.visible === false) return;
     this.infoBusy = true;
     cx.spawn(async (cx) => {
-      try { this.info = JSON.parse((await exec("python3", [WWI_PMAP, "board"], { timeout: 30000 })).stdout || "{}"); } catch { /* 없어도 목록은 그린다 */ }
+      let read = true;
+      try {
+        this.info = JSON.parse((await exec("python3", [WWI_PMAP, "board"], { timeout: 30000 })).stdout || "{}");
+      } catch {
+        read = false;  // 없어도 목록은 그린다
+      }
+      // 탭 이름은 board 를 읽은 뒤에 — 세션 이름(info)이 있어야 붙인다
+      if (read) this.syncTabNames();
       // 복사본은 기록이 새것이라 처음엔 전부 「방금」이 된다 — 한 번만 where was i 시각으로 채운다
       if (!this.infoLoaded && localStorage.getItem("seeded") !== "1") {
         for (const a of agents()) {
@@ -142,6 +150,19 @@ export default class Agents extends View {
       this.infoBusy = false;
       cx.notify();
     });
+  }
+
+  // 이름 없는 탭에 Claude 세션 상태 · 제목을 붙인다. 사람이 붙인 이름은 tabnames.js 가 건너뛴다.
+  syncTabNames() {
+    try {
+      const tabs = spaces().flatMap((s) => s.tabs);
+      const ours = JSON.parse(localStorage.getItem("tabNames") || "{}");
+      const changes = planTabNames(tabs, agents(), this.info, ours);
+      for (const c of changes) run("tab.rename", { id: c.id, name: c.name });
+      localStorage.setItem("tabNames", JSON.stringify(nextOurs(ours, tabs, changes)));
+    } catch {
+      // 탭 이름은 못 붙여도 목록은 그린다
+    }
   }
 
   jumpWaiting() {

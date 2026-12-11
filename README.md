@@ -48,6 +48,8 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 
 ## Rex 에서 쓰기
 
+> 2026-12-11 부터 Rex 판은 더 고치지 않는다. 새 기능 · 수정은 herdr 판(`herdr-mod`) 기준으로 한다. 아래는 이미 깐 사람을 위한 안내로만 남긴다.
+
 herdr 없이 Rex(터미널 멀티플렉서)만 쓰는 사람을 위한 오른쪽 터미널 패널이다. 설치하면 Rex 에서 오른쪽 칸에 where was i 가 뜬다.
 
 ```bash

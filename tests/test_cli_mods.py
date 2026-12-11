@@ -47,3 +47,13 @@ class AgentsFourGroupsTests(unittest.TestCase):
     def test_strips_tab_status_prefix_from_row_name(self):
         src = AGENTS_JS.read_text(encoding="utf-8")
         self.assertIn("stripTabStatus", src)
+
+
+class AgentsBySpaceTests(unittest.TestCase):
+    """12-11: 고른 스페이스의 세션만 묶음에, 다른 스페이스의 기다림은 한 줄로."""
+
+    def test_filters_to_active_space_and_shows_other_waits(self):
+        src = AGENTS_JS.read_text(encoding="utf-8")
+        self.assertIn("a.space === hereSpace", src)
+        self.assertIn("otherSpaceWaits", src)
+        self.assertIn("기다리는 중 ${blocked}", src)

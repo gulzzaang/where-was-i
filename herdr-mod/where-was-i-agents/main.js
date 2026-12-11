@@ -257,6 +257,32 @@ export default class Agents extends View {
     });
   }
 
+  // 다른 스페이스에서 기다리는 세션 — 스페이스마다 한 줄, 누르면 가장 오래 기다린 칸으로
+  otherSpaceWaits(t, list) {
+    const here = spaces().find((sp) => sp.active)?.id;
+    const by = new Map();
+    for (const a of list) {
+      if (a.space === here || !["blocked", "done"].includes(this.effStatus(a))) continue;
+      if (!by.has(a.space)) by.set(a.space, { name: a.space_name || "다른 스페이스", items: [] });
+      by.get(a.space).items.push(a);
+    }
+    const at = (a) => this.changed[a.address]?.at ?? this.info?.[a.address]?.since ?? Date.now();
+    return [...by.entries()].map(([id, g]) => {
+      const blocked = g.items.filter((a) => this.effStatus(a) === "blocked").length;
+      const first = [...g.items].sort((x, y) => at(x) - at(y))[0];
+      const word = blocked ? `기다리는 중 ${blocked}` : "";
+      const done = g.items.length - blocked;
+      const text = [word, done ? `완료 ${done}` : ""].filter(Boolean).join(" · ");
+      return h_flex().id(`wwi-other-${id}`).mx(0).mt(6).px(8).h(26).flex_none().gap(6).items_center().rounded(6)
+        .bg((blocked ? t.blocked : t.dim) + "1a").cursor_pointer().hover((el) => el.bg(t.hover))
+        .tooltip(`${g.name} 스페이스 — 누르면 가장 오래 기다린 칸으로`)
+        .on_click(() => run("pane.focus", { pane: first.pane }))
+        .child(div().text_size(11.5).font_medium().text_color(t.foreground).child(g.name))
+        .child(div().flex_1().text_size(11.5).text_color(blocked ? t.blocked : t.dim).child(text))
+        .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).text_color(t.dim));
+    });
+  }
+
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
   track(list, now) {
@@ -580,13 +606,15 @@ export default class Agents extends View {
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
+    // 위 Spaces 에서 고른 스페이스의 세션만 묶음에 넣는다(12-11, 개인 · 회사 나눠 보기)
+    const hereSpace = spaces().find((sp) => sp.active)?.id;
     const wwiName = (a) => {
       const l = stripTabStatus(label(a));
       return /^\d+$/.test(l) || !l ? this.info?.[a.address]?.name || a.program?.name || l : l;
     };
     const rows = collapsed
       ? list.flatMap(withKids)
-      : this.wwiRows(t, list, wwiName, now);
+      : [...this.otherSpaceWaits(t, list), ...this.wwiRows(t, list.filter((a) => a.space === hereSpace), wwiName, now)];
 
     return v_flex()
       .size_full()

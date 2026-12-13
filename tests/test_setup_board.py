@@ -557,3 +557,16 @@ class CopyModSvgTests(unittest.TestCase):
         self.assertTrue(os.access(dst / "helpers" / "accounts.py", os.X_OK))
         self.assertFalse((dst / "test").exists())
         self.assertFalse((dst / "rings").exists())
+
+
+# 12-13: 설치 · 지우기 시험이 진짜 ~/.zshrc 를 건드리지 않게 모듈 전체에서 임시 파일로 돌린다
+_ZSHRC_TMP = tempfile.mkdtemp(prefix="here-zshrc-")
+_zshrc_patch = patch.object(herdr_setup, "_zshrc", lambda: os.path.join(_ZSHRC_TMP, ".zshrc"))
+
+
+def setUpModule():
+    _zshrc_patch.start()
+
+
+def tearDownModule():
+    _zshrc_patch.stop()

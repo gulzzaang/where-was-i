@@ -44,6 +44,28 @@ BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")  # 예전 판 설치�
 # where was i 시절 이름 — install · update 가 휴지통으로 보내고 레이아웃 · 단축키를 새 이름으로 옮긴다
 OLD_DSTS = [os.path.join(APP, "mods", n) for n in ("where-was-i", "where-was-i-agents", "cli-usage")]
 RENAMED_MODS = {"where-was-i": "here", "where-was-i-agents": "here-agents", "cli-usage": "here-usage"}
+
+
+# 아래 자리들은 MOD_SRC · MOD_DST · CLAUDE_SETTINGS 를 따라 그때그때 계산한다 — 시험이 앞의 것만 바꿔도
+# 실제 ~/.config/herdr-app · ~/.zshrc 를 건드리지 않게(12-13 시험이 진짜 here-settings 를 휴지통으로 보낸 일 뒤).
+def _settings_src():
+    return os.path.join(os.path.dirname(MOD_SRC), "here-settings")
+
+
+def _settings_dst():
+    return os.path.join(os.path.dirname(MOD_DST), "here-settings")
+
+
+def _shared_dir():
+    return os.path.join(os.path.dirname(MOD_SRC), "_shared")
+
+
+def _old_dsts():
+    return [os.path.join(os.path.dirname(MOD_DST), n) for n in ("where-was-i", "where-was-i-agents", "cli-usage")]
+
+
+def _zshrc():
+    return os.path.join(os.path.dirname(os.path.dirname(CLAUDE_SETTINGS)), ".zshrc")
 LAYOUT = os.path.join(APP, "layouts", "main-progress.json")
 KEYS = os.path.join(APP, "keys.json")
 CACHE = os.path.join(HOME, ".cache", "where-was-i")
@@ -81,8 +103,9 @@ fi
 """ + ZSH_END + "\n"
 
 
-def ensure_zsh_block(path=ZSHRC):
+def ensure_zsh_block(path=None):
     """~/.zshrc 에 쉘 탭 이름 블록을 한 번만 넣는다. 넣었으면 True, 이미 있거나 파일이 없으면 False."""
+    path = path or _zshrc()
     if not os.path.exists(path):
         return False
     with open(path, encoding="utf-8") as f:
@@ -94,8 +117,9 @@ def ensure_zsh_block(path=ZSHRC):
     return True
 
 
-def remove_zsh_block(path=ZSHRC):
+def remove_zsh_block(path=None):
     """우리 블록만 걷는다."""
+    path = path or _zshrc()
     if not os.path.exists(path):
         return False
     with open(path, encoding="utf-8") as f:
@@ -271,7 +295,7 @@ def migrate_layout(layout):
 
 def trash_old_mods(say=print):
     """where was i 시절 mod 폴더를 휴지통으로."""
-    for p in OLD_DSTS:
+    for p in _old_dsts():
         if to_trash(p):
             say("예전 이름 mod 폴더 휴지통으로: " + p)
 
@@ -488,15 +512,15 @@ def check():
 def install():
     check()
     pmap_path = os.path.join(REPO, "pmap.py")
-    copy_mod(MOD_SRC, MOD_DST, pmap_path, SHARED_DIR)
+    copy_mod(MOD_SRC, MOD_DST, pmap_path, _shared_dir())
     print("패널 복사:", MOD_DST, "(기록 읽기:", pmap_path + ")")
-    copy_mod(AGENTS_SRC, AGENTS_DST, pmap_path, SHARED_DIR)
+    copy_mod(AGENTS_SRC, AGENTS_DST, pmap_path, _shared_dir())
     print("목록 복사:", AGENTS_DST)
-    copy_mod(USAGE_SRC, USAGE_DST, pmap_path, SHARED_DIR)
+    copy_mod(USAGE_SRC, USAGE_DST, pmap_path, _shared_dir())
     print("사용량 복사:", USAGE_DST)
-    if os.path.isdir(SETTINGS_SRC):
-        copy_mod(SETTINGS_SRC, SETTINGS_DST, pmap_path, SHARED_DIR)
-        print("설정 판 복사:", SETTINGS_DST)
+    if os.path.isdir(_settings_src()):
+        copy_mod(_settings_src(), _settings_dst(), pmap_path, _shared_dir())
+        print("설정 판 복사:", _settings_dst())
     trash_old_mods()
     if to_trash(BOARD_DST):
         print("예전 보드 폴더 휴지통으로:", BOARD_DST)
@@ -557,7 +581,7 @@ def install():
     print("· 패널 검사:", "통과" if chk.returncode == 0 else "실패 — " + (chk.stdout + chk.stderr).strip()[-300:])
     achk = app("check", AGENTS_DST)
     print("· 목록 검사:", "통과" if achk.returncode == 0 else "실패 — " + (achk.stdout + achk.stderr).strip()[-300:])
-    for label, dst in (("사용량 검사", USAGE_DST), ("설정 판 검사", SETTINGS_DST)):
+    for label, dst in (("사용량 검사", USAGE_DST), ("설정 판 검사", _settings_dst())):
         if os.path.isdir(dst):
             r = app("check", dst)
             print(f"· {label}:", "통과" if r.returncode == 0 else "실패 — " + (r.stdout + r.stderr).strip()[-300:])
@@ -649,7 +673,7 @@ def _run_update(repo, say):
     changed += copy_mod(os.path.join(repo, "herdr-mod", "here-agents"), AGENTS_DST, pmap_path, shared)
     changed += copy_mod(os.path.join(repo, "herdr-mod", "here-usage"), USAGE_DST, pmap_path, shared)
     if os.path.isdir(os.path.join(repo, "herdr-mod", "here-settings")):
-        changed += copy_mod(os.path.join(repo, "herdr-mod", "here-settings"), SETTINGS_DST, pmap_path, shared)
+        changed += copy_mod(os.path.join(repo, "herdr-mod", "here-settings"), _settings_dst(), pmap_path, shared)
     say("바뀐 mod 파일: " + (", ".join(changed) if changed else "없음"))
     trash_old_mods(say)
     if to_trash(BOARD_DST):
@@ -781,7 +805,7 @@ def uninstall():
         print("~/.zshrc 의 쉘 탭 이름 블록 걷음")
     if removed:
         print(f"Claude 훅 걷음({removed}개, 우리 것만, 백업: .bak-where-was-i-uninstall)")
-    for p in (MOD_DST, AGENTS_DST, USAGE_DST, SETTINGS_DST, BOARD_DST, *OLD_DSTS, LAYOUT):
+    for p in (MOD_DST, AGENTS_DST, USAGE_DST, _settings_dst(), BOARD_DST, *_old_dsts(), LAYOUT):
         t = to_trash(p)
         if t:
             print("휴지통으로:", p)

@@ -160,3 +160,18 @@ class ZshBlockTest(unittest.TestCase):
         self.assertTrue(herdr_setup.remove_zsh_block(str(rc)))
         self.assertEqual(rc.read_text(encoding="utf-8"), "export A=1\n")
         self.assertFalse(herdr_setup.ensure_zsh_block(str(tmp / "none")))
+
+
+class DerivedPathsTest(unittest.TestCase):
+    """새 자리(설정 판 · 옛 이름 · zshrc)는 MOD_DST · CLAUDE_SETTINGS 를 따라간다 — 시험이 실제 파일을 못 건드리게."""
+
+    def test_paths_follow_patched_roots(self):
+        tmp = tempfile.mkdtemp(prefix="here-derived-")
+        with patch.object(herdr_setup, "MOD_DST", os.path.join(tmp, "mods", "here")), \
+             patch.object(herdr_setup, "MOD_SRC", os.path.join(tmp, "src", "herdr-mod", "here")), \
+             patch.object(herdr_setup, "CLAUDE_SETTINGS", os.path.join(tmp, "home", ".claude", "settings.json")):
+            self.assertTrue(herdr_setup._settings_dst().startswith(tmp))
+            self.assertTrue(herdr_setup._settings_src().startswith(tmp))
+            self.assertTrue(herdr_setup._shared_dir().startswith(tmp))
+            self.assertTrue(all(p.startswith(tmp) for p in herdr_setup._old_dsts()))
+            self.assertEqual(herdr_setup._zshrc(), os.path.join(tmp, "home", ".zshrc"))

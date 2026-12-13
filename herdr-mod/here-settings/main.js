@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
-import { appHome, home, exec, theme, props, closeOverlay, run, shared, setShared, settings, keys, window as herdrWindow } from "herdr";
+import { appHome, home, exec, theme, props, closeOverlay, run, shared, setShared, settings, keys, checking, window as herdrWindow } from "herdr";
 import { KEY, GROUPS, FEATURES, withFeature } from "./features.js";
 import {
   FILES,
@@ -45,7 +45,13 @@ const store = {
 
 const message = (e) => String(e?.message ?? e).trim();
 const firstLine = (s) => String(s ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-const escapeHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** 줄들을 Markdown 코드 블록 하나로(줄을 넘어 골라 복사할 수 있게). 펜스는 안의 ` 보다 길게. */
+const codeBlock = (lines) => {
+  const text = lines.join("\n");
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((s) => s.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
+};
 
 /** 초점 표시: 왼쪽 가장자리의 accent 막대(초점 줄 · 초점 목록 칸에만). */
 const focusBar = (t) => div().absolute().left(0).top(9).bottom(9).w(3).rounded(2).bg(t.accent);
@@ -62,6 +68,7 @@ export default class HereSettings extends View {
     this.scrolls = Object.fromEntries(this.pages.map((p) => [p.id, ScrollHandle.new()]));
     this.handle = cx.focus_handle();
     this.handle.focus();
+    if (checking()) return;
     // 업데이트가 도는 동안만: 너무 오래 끝나지 않으면 「결과를 못 받음」으로 바뀌게 가끔 다시 그린다
     cx.timer.every(5000, (cx) => {
       if (shared(UPDATE_KEY)?.state === "running") cx.notify();
@@ -178,6 +185,7 @@ export default class HereSettings extends View {
   copyOutput(lines, cx) {
     cx.write_to_clipboard(lines.join("\n"));
     this.copied = Date.now();
+    cx.timer.after(3100, (cx) => cx.notify()); // 「복사함」 → 「복사」
     cx.notify();
   }
 
@@ -203,6 +211,7 @@ export default class HereSettings extends View {
     if (!stop || stop.disabled) return;
     if (stop.confirm && this.nav.confirm !== stop.id) {
       this.nav = { ...this.nav, confirm: stop.id };
+      cx.notify();
       return;
     }
     this.nav = { ...this.nav, confirm: null };
@@ -548,7 +557,7 @@ export default class HereSettings extends View {
       }, btn("update", upd.state === "running" ? "업데이트 중" : "업데이트", { busy: upd.state === "running" })),
       "update",
     );
-    if (upd.lines.length && upd.state !== "running") push(this.output(t, mono, upd));
+    if (upd.lines.length && upd.state !== "running") push(this.output(t, upd));
     const hubKey = prettyKey(keyFor(keys(), "mod.open:mod-hub") ?? "cmd-shift-m");
     push(
       this.actionRow(t, mono, "mod-hub", at("mod-hub"), true, {
@@ -593,6 +602,7 @@ export default class HereSettings extends View {
               this.button(t, "hs-btn-reset-cancel", "취소", (_e, cx) => {
                 this.focusStop(i, cx);
                 this.nav = { ...this.nav, confirm: null };
+                cx.notify();
               }),
               this.button(t, "hs-btn-reset-all", "되돌리기", (_e, cx) => this.clickStop(i, stops, cx), { focused }),
             ]
@@ -605,19 +615,14 @@ export default class HereSettings extends View {
   }
 
   /** 업데이트의 마지막 출력(줄마다 골라 복사할 수 있고, 복사 버튼은 전부). */
-  output(t, mono, upd) {
+  output(t, upd) {
     const copiedNow = this.copied && Date.now() - this.copied < 3000;
+    // 바탕 · 테두리는 Markdown 코드 블록이 그린다(겹쳐 그리지 않음)
     return v_flex()
       .mx(14)
       .mt(2)
       .mb(10)
-      .px(12)
-      .py(8)
       .gap(4)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.background)
       .child(
         h_flex()
           .items_center()
@@ -640,12 +645,12 @@ export default class HereSettings extends View {
           ),
       )
       .child(
-        v_flex()
+        div()
+          .w_full()
           .text_size(11.5)
           .line_height("17px")
-          .font_family(mono)
           .text_color(t.muted)
-          .children(upd.lines.map((l, n) => TextView.html(`hs-out-${upd.at}-${n}`, `<span>${escapeHtml(l) || "&nbsp;"}</span>`).selectable(true))),
+          .child(TextView.markdown(`hs-out-${upd.at}`, codeBlock(upd.lines)).selectable(true)),
       );
   }
 

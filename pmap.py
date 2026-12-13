@@ -1199,6 +1199,26 @@ def _direct_cli_state(c, table=None):
     return got
 
 
+def _cli_prompt_title(prompt):
+    """CLI 에 준 지시의 첫 문장. `"$(cat 지시서.md)"` 처럼 셸 치환이면 그 파일의 첫 제목 줄을 읽는다(명령 원문을 이름으로 쓰지 않게)."""
+    p = (prompt or "").strip()
+    m = re.search(r"\$\(\s*cat\s+['\"]?([^\s'\")]+)['\"]?\s*\)", p)
+    if m:
+        path = os.path.expanduser(m.group(1))
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip().lstrip("#").strip()
+                    if line:
+                        return first_sentence(line, 70)
+        except OSError:
+            pass
+        return f"{os.path.basename(path)} 지시"
+    if p.startswith(("$(", '"$(', "'$(", "`")):
+        return ""
+    return first_sentence(p, 70)
+
+
 def cli_cards(clis, table=None):
     """CLI 하나마다 패널 카드 하나. relay 는 단계 칸 · 결과 한 줄, 직접 CLI 는 그 CLI 기록을 쓴다."""
     out = []
@@ -1231,7 +1251,7 @@ def cli_cards(clis, table=None):
         else:
             d = _direct_cli_state(c, table)
             now_text = d.get("now") or ""
-            title = first_sentence(c.get("prompt") or "", 70) or f'{CLI_LABELS.get(kind, kind)} 작업'
+            title = _cli_prompt_title(c.get("prompt") or "") or f'{CLI_LABELS.get(kind, kind)} 작업'
             cells = d.get("cells") or [[now_text or ("끝" if state == "done" else "일하는 중"), state]]
             done_text = d.get("done_text") or ""
             model = d.get("model") or c.get("model") or ""

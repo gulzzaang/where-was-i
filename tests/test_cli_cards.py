@@ -447,3 +447,18 @@ class CliCardsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CliPromptTitleTest(unittest.TestCase):
+    """12-13: agy -p "$(cat 지시서.md)" 처럼 셸 치환으로 준 지시는 명령 원문 대신 지시서 첫 제목을 카드 이름으로."""
+
+    def test_reads_brief_heading_or_falls_back(self):
+        import pmap
+        d = tempfile.mkdtemp(prefix="wwi-cli-title-")
+        brief = os.path.join(d, "brief.md")
+        with open(brief, "w", encoding="utf-8") as f:
+            f.write("# 지시서 — mod 코드 대조\n\n본문\n")
+        self.assertEqual(pmap._cli_prompt_title(f'"$(cat {brief})"'), "지시서 — mod 코드 대조")
+        self.assertEqual(pmap._cli_prompt_title('"$(cat /no/such/brief.md)"'), "brief.md 지시")
+        self.assertEqual(pmap._cli_prompt_title("`cat x`"), "")
+        self.assertEqual(pmap._cli_prompt_title("테스트를 고쳐 줘. 그리고 끝"), "테스트를 고쳐 줘.")

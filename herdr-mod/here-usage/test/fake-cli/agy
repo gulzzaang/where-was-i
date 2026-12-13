@@ -1,0 +1,17 @@
+#!/bin/sh
+# 시험용 agy — `agy usage` 만 흉내 낸다. FAKE_AGY: signed-out · hang · silent
+[ -n "$AGY_CALLS" ] && echo "$*" >>"$AGY_CALLS"
+case " $* " in
+  *" usage "*)
+    case "$FAKE_AGY" in
+      hang) exec sleep 61 ;;
+      silent) exit 1 ;;
+      signed-out) echo "Error: Please sign in to view usage." >&2; exit 1 ;;
+    esac
+    printf 'Gemini Models\tWeekly Limit Remaining\t84%%\t2026-12-20T03:22:51Z\n'
+    printf 'Gemini Models\tFive Hour Limit Remaining\t43%%\t2026-12-13T16:12:36Z\n'
+    printf 'Claude and GPT models\tWeekly Limit Remaining\t0%%\t2026-12-17T08:43:15Z\n'
+    printf 'Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n'
+    ;;
+  *) exit 2 ;;
+esac

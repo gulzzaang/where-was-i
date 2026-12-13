@@ -803,7 +803,7 @@ def _rl_shots(run, n):
 def _rl_last_write(run):
     """지시 폴더(와 logs/)에서 가장 최근에 바뀐 파일의 시각 — 모델이 기록을 흘려 쓰는 중이면 조용하지 않다."""
     best = 0.0
-    for d in (run, os.path.join(run, "logs")):
+    for d in [run, os.path.join(run, "logs")] + glob.glob(os.path.join(run, "화면-*-사진")):
         try:
             with os.scandir(d) as it:
                 for e in it:

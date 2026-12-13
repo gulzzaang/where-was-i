@@ -20,7 +20,7 @@ if SCRIPTS_DIR not in sys.path:
 import herdr_setup  # noqa: E402
 
 
-BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — where-was-i-agents 를 다시 맞춰야 함"
+BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — here-agents 를 다시 맞춰야 함"
 
 
 class OldKeyTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class OldKeyTests(unittest.TestCase):
             self.assertTrue(herdr_setup._add_missing_keys())
         with open(keys, encoding="utf-8") as f:
             k = json.load(f)
-        self.assertEqual(k["layout:main-progress"]["cmd-alt-w"], "where-was-i-agents.next")
+        self.assertEqual(k["layout:main-progress"]["cmd-alt-w"], "here-agents.next")
         self.assertNotIn("cmd-alt-b", k["layout:main-progress"])
         self.assertNotIn("cmd-alt-a", k["layout:main-progress"])
         self.assertEqual(k["layout:main"]["cmd-alt-a"], "something.else")
@@ -100,7 +100,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         res = herdr_setup.use_merged_agents(layout)
         self.assertEqual(res, "changed")
         children = layout["children"][0]["children"]
-        self.assertEqual([c["content"]["mod"] for c in children], ["spaces", "where-was-i-agents"])
+        self.assertEqual([c["content"]["mod"] for c in children], ["spaces", "here-agents"])
         self.assertEqual(children[1]["id"], "agents-original")
         self.assertEqual(children[1]["size"], {"weight": 1.6})
         self.assertEqual(children[1]["min"], 90)
@@ -113,7 +113,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         res = herdr_setup.use_merged_agents(layout)
         self.assertEqual(res, "changed")
         children = layout["children"][0]["children"]
-        self.assertEqual([c["content"]["mod"] for c in children], ["spaces", "where-was-i-agents"])
+        self.assertEqual([c["content"]["mod"] for c in children], ["spaces", "here-agents"])
         self.assertEqual(children[1]["id"], "agents")
         self.assertEqual(children[1]["size"], {"weight": 1.6})
         self.assertEqual(children[1]["min"], 80)
@@ -167,7 +167,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         children = layout["children"][0]["children"]
         self.assertEqual(children[0]["content"], {"mod": "sheet-side", "props": {"part": "spaces"}})
         self.assertEqual(children[1]["id"], "agents")
-        self.assertEqual(children[1]["content"], {"mod": "where-was-i-agents"})
+        self.assertEqual(children[1]["content"], {"mod": "here-agents"})
         self.assertEqual(children[1]["size"], {"weight": 1.6})
         self.assertEqual(children[1]["min"], 90)
         after_first = json.dumps(layout, sort_keys=True, ensure_ascii=False)
@@ -238,7 +238,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertEqual(os.path.getmtime(dst / "mod.json"), past)
         self.assertEqual(os.path.getmtime(dst / "main.js"), past)
 
-    def test_copy_mod_copies_all_js_skips_non_js_and_replaces_pmap_only_in_main(self):
+    def test_copy_mod_copies_all_js_skips_non_js_and_replaces_pmap_in_every_js(self):
         src = Path(self.tmp) / "src-multi"
         dst = Path(self.tmp) / "dst-multi"
         src.mkdir()
@@ -255,7 +255,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertEqual(set(changed1), {"mod.json", "main.js", "tabnames.js"})
         self.assertEqual((dst / "mod.json").read_text(encoding="utf-8"), '{ "place": "none", "title": "Agents" }')
         self.assertEqual((dst / "main.js").read_text(encoding="utf-8"), f'const P = "{pmap_path}";\n')
-        self.assertEqual((dst / "tabnames.js").read_text(encoding="utf-8"), 'export const KEEP = "__WWI_PMAP__";\n')
+        self.assertEqual((dst / "tabnames.js").read_text(encoding="utf-8"), f'export const KEEP = "{pmap_path}";\n')  # 12-13: 모든 *.js 에서 바꾼다
         self.assertFalse((dst / "x.d.ts").exists())
         self.assertFalse((dst / "jsconfig.json").exists())
         self.assertFalse((dst / "BASE.sha256").exists())
@@ -270,8 +270,8 @@ class SetupMergedAgentsTests(unittest.TestCase):
             self.assertEqual(os.path.getmtime(dst / name), past)
 
     def test_constants_and_keys_for_merged_agents(self):
-        self.assertEqual(herdr_setup.AGENTS_SRC, os.path.join(herdr_setup.REPO, "herdr-mod", "where-was-i-agents"))
-        self.assertEqual(herdr_setup.AGENTS_DST, os.path.join(herdr_setup.APP, "mods", "where-was-i-agents"))
+        self.assertEqual(herdr_setup.AGENTS_SRC, os.path.join(herdr_setup.REPO, "herdr-mod", "here-agents"))
+        self.assertEqual(herdr_setup.AGENTS_DST, os.path.join(herdr_setup.APP, "mods", "here-agents"))
         self.assertEqual(herdr_setup.AGENTS_BASE, os.path.join(herdr_setup.AGENTS_SRC, "BASE.sha256"))
         self.assertEqual(herdr_setup.HERDR_AGENTS_JS, os.path.join(herdr_setup.APP, "mods", "agents", "main.js"))
         self.assertEqual(herdr_setup.BOARD_DST, os.path.join(herdr_setup.APP, "mods", "where-was-i-board"))
@@ -280,7 +280,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertFalse(hasattr(herdr_setup, "BOARD_BLOCK"))
         self.assertFalse(hasattr(herdr_setup, "add_board_block"))
 
-        self.assertIn(("layout:main-progress", "cmd-alt-w", "where-was-i-agents.next"), herdr_setup.OURS)
+        self.assertIn(("layout:main-progress", "cmd-alt-w", "here-agents.next"), herdr_setup.OURS)
         self.assertNotIn(("layout:main-progress", "cmd-alt-b", "layout.toggle:board"), herdr_setup.OURS)
         self.assertNotIn(("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"), herdr_setup.OURS)
 
@@ -321,9 +321,9 @@ class SetupMergedAgentsTests(unittest.TestCase):
         (usage_src / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }', encoding="utf-8")
         (usage_src / "main.js").write_text("export default class CliUsage {}\n", encoding="utf-8")
 
-        panel_dst = app_dir / "mods" / "where-was-i"
-        agents_dst = app_dir / "mods" / "where-was-i-agents"
-        usage_dst = app_dir / "mods" / "cli-usage"
+        panel_dst = app_dir / "mods" / "here"
+        agents_dst = app_dir / "mods" / "here-agents"
+        usage_dst = app_dir / "mods" / "here-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         board_dst.mkdir(parents=True)
         (board_dst / "mod.json").write_text('{ "place": "none", "title": "세션 보드" }', encoding="utf-8")
@@ -387,12 +387,12 @@ class SetupMergedAgentsTests(unittest.TestCase):
         # 레이아웃에 합친 Agents 목록이 들어가고 예전 보드 블록은 빠진다
         saved_layout = json.loads(layout_path.read_text(encoding="utf-8"))
         sidebar_children = saved_layout["children"][0]["children"]
-        self.assertEqual([c["content"]["mod"] for c in sidebar_children], ["spaces", "where-was-i-agents"])
+        self.assertEqual([c["content"]["mod"] for c in sidebar_children], ["spaces", "here-agents"])
         self.assertEqual(sidebar_children[1]["size"], {"weight": 1.6})
 
         # 예전 ⌘⌥W 가 지워지고 새 ⌘⌥W 가 들어가며 ⌘⌥B · ⌘⌥A 는 지워진다
         saved_keys = json.loads(keys_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved_keys["layout:main-progress"]["cmd-alt-w"], "where-was-i-agents.next")
+        self.assertEqual(saved_keys["layout:main-progress"]["cmd-alt-w"], "here-agents.next")
         self.assertNotIn("cmd-alt-b", saved_keys["layout:main-progress"])
         self.assertNotIn("cmd-alt-a", saved_keys["layout:main-progress"])
 
@@ -435,9 +435,9 @@ class SetupMergedAgentsTests(unittest.TestCase):
         (usage_src / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }', encoding="utf-8")
         (usage_src / "main.js").write_text("export default class CliUsage {}\n", encoding="utf-8")
 
-        panel_dst = app_dir / "mods" / "where-was-i"
-        agents_dst = app_dir / "mods" / "where-was-i-agents"
-        usage_dst = app_dir / "mods" / "cli-usage"
+        panel_dst = app_dir / "mods" / "here"
+        agents_dst = app_dir / "mods" / "here-agents"
+        usage_dst = app_dir / "mods" / "here-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         keys_path = app_dir / "keys.json"
         claude_dir = home / ".claude"
@@ -479,7 +479,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertIn("⌘⌥W", out)
         # 오른쪽 패널은 정상적으로 들어간다
         saved_layout = json.loads(layout_path.read_text(encoding="utf-8"))
-        self.assertIsNotNone(herdr_setup.find(saved_layout, "where-was-i"))
+        self.assertIsNotNone(herdr_setup.find(saved_layout, "here"))
         # 목록 검사(herdr-app check AGENTS_DST)가 호출된다
         self.assertIn(("check", str(agents_dst)), [c.args for c in mock_app.call_args_list])
 
@@ -488,9 +488,9 @@ class SetupMergedAgentsTests(unittest.TestCase):
         trash = home / ".Trash"
         trash.mkdir(parents=True)
         app_dir = home / ".config" / "herdr-app"
-        panel_dst = app_dir / "mods" / "where-was-i"
-        agents_dst = app_dir / "mods" / "where-was-i-agents"
-        usage_dst = app_dir / "mods" / "cli-usage"
+        panel_dst = app_dir / "mods" / "here"
+        agents_dst = app_dir / "mods" / "here-agents"
+        usage_dst = app_dir / "mods" / "here-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         panel_dst.mkdir(parents=True)
         agents_dst.mkdir(parents=True)
@@ -520,7 +520,7 @@ class SetupMergedAgentsTests(unittest.TestCase):
         self.assertFalse(agents_dst.exists())
         self.assertFalse(board_dst.exists())
         trashed = [p.name for p in trash.iterdir()]
-        self.assertTrue(any(name.startswith("where-was-i-agents-") for name in trashed), msg=f"trashed={trashed}")
+        self.assertTrue(any(name.startswith("here-agents-") for name in trashed), msg=f"trashed={trashed}")
         self.assertTrue(any(name.startswith("where-was-i-board-") for name in trashed), msg=f"trashed={trashed}")
 
 
@@ -545,5 +545,5 @@ class CopyModSvgTests(unittest.TestCase):
         self.assertEqual(herdr_setup.copy_mod(str(src), str(dst), "/p/pmap.py"), [])
 
     def test_usage_mod_ships_21_rings(self):
-        rings = REPO / "herdr-mod" / "cli-usage" / "rings"
+        rings = REPO / "herdr-mod" / "here-usage" / "rings"
         self.assertEqual(sorted(int(p.stem) for p in rings.glob("*.svg")), list(range(0, 101, 5)))

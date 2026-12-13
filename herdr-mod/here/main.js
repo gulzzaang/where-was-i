@@ -1,4 +1,4 @@
-// where was i 프로토타입 — herdr 오른쪽 칸.
+// Here — herdr 오른쪽 칸(예전 이름 where was i).
 // 지금 보는 터미널(또는 고른 세션)의 Claude 세션 지도를 그린다. 자료는 pmap.py 가 만든다.
 // 생김새는 Hide 의 미션 지도를 참고했다: 위 막대 · 요약 · 이어진 카드(끝 초록 체크, 일하는 중 파란 테두리와 도는 표시).
 import { View, div, svg, image } from "gpui-kit";
@@ -7,14 +7,14 @@ import { exec, focused, theme, home, checking, agents, nextCommand, layout, run,
 
 // 설치(scripts/herdr_setup.py install)가 아래 자리에 이 저장소의 pmap.py 경로를 적어 넣는다
 const SCRIPT_PATH = "__WWI_PMAP__";
-const SCRIPT = () => (SCRIPT_PATH.startsWith("__") ? `${home()}/Documents/where-was-i/pmap.py` : SCRIPT_PATH);
+const SCRIPT = () => (SCRIPT_PATH.startsWith("__") ? `${home()}/.where-was-i/pmap.py` : SCRIPT_PATH);
 const WATCH = () => SCRIPT().replace(/pmap\.py$/, "watch.py");  // 서브에이전트 진행 보기(탭으로 보기)
 const ICON = (n) => `mods/workspace-chrome/${n}.svg`;
 // 레이아웃에서 이 칸이 숨겨져 있으면 기록을 읽지 않는다(숨겨도 칸 코드는 살아 있어서)
 const panelHidden = () => {
   const find = (n) => {
     if (!n || typeof n !== "object") return null;
-    if (n.id === "where-was-i") return n;
+    if (n.id === "here") return n;
     for (const c of n.children || []) { const r = find(c); if (r) return r; }
     return null;
   };
@@ -76,7 +76,7 @@ export default class WhereWasI extends View {
     this.convOpen = {};    // 카드마다 「대화」 펼침
     this.turnOpen = {};    // 지시 카드 하나 전체 보기
     if (checking()) return;
-    // herdr 명령: where-was-i.toggle — 펼친 대화를 모두 접기, where-was-i.ahead — 「앞으로」 목록 열고 닫기
+    // herdr 명령: here.toggle — 펼친 대화를 모두 접기, here.ahead — 「앞으로」 목록 열고 닫기
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();

@@ -105,7 +105,7 @@ export default class CliUsage extends View {
     // 오른쪽 끝 다시 읽기 — 줄 어디를 눌러도 되지만 자리를 보여 준다
     row.child(div().id("u-reload").flex_none().px(3).rounded(4).cursor_pointer().text_color(t.dim)
       .hover((el) => el.bg(t.hover).text_color(t.foreground))
-      .tooltip(`${age ? age + "분 전" : "방금"} 읽음 · 누르면 다시 읽습니다 · 값은 where-was-i usage.py 가 각 CLI 에서 직접 가져옵니다`)
+      .tooltip(`${age ? age + "분 전" : "방금"} 읽음 · 누르면 다시 읽습니다 · 값은 Here usage.py 가 각 CLI 에서 직접 가져옵니다`)
       .on_click((_e, cx) => this.load(cx))
       .child(this.busy ? "…" : "↻"));
     return row;

@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PANEL_JS = REPO / "herdr-mod" / "where-was-i" / "main.js"
-AGENTS_JS = REPO / "herdr-mod" / "where-was-i-agents" / "main.js"
+PANEL_JS = REPO / "herdr-mod" / "here" / "main.js"
+AGENTS_JS = REPO / "herdr-mod" / "here-agents" / "main.js"
 README = REPO / "README.md"
 
 

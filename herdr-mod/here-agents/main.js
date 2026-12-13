@@ -1,6 +1,6 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
-// where was i(12-01): herdr 기본 Agents 를 mod.clone 으로 복사해, 목록 맨 위에
-// 「기다리는 중 · 작업 중」 묶음(where was i 보드 표기, 「다음 · 지금」 한 줄)을 더했다. 아래 목록은 원본 그대로.
+// Here(12-01, 예전 이름 where was i): herdr 기본 Agents 를 mod.clone 으로 복사해 세션을 상태 묶음으로 보이고
+// 줄마다 하는 일 한 줄을 더했다. 좁게 접은 사이드바(rail)는 원본 그대로.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -9,7 +9,7 @@ import { planTabNames, nextOurs } from "./tabnames.js";
 
 // 설치 스크립트가 __WWI_PMAP__ 를 저장소의 pmap.py 경로로 바꿔 넣는다
 const WWI_PMAP_PATH = "__WWI_PMAP__";
-const WWI_PMAP = WWI_PMAP_PATH.startsWith("__") ? `${home()}/Documents/where-was-i/pmap.py` : WWI_PMAP_PATH;
+const WWI_PMAP = WWI_PMAP_PATH.startsWith("__") ? `${home()}/.where-was-i/pmap.py` : WWI_PMAP_PATH;
 // 모든 세션을 네 묶음으로 — herdr 기본 목록은 따로 그리지 않는다(12-11, 줄마다 하는 일이 보여야 해서)
 const WWI_GROUP = { blocked: "wait", working: "work", done: "done", idle: "idle" };
 const WWI_GROUPS = [{ id: "wait", label: "기다리는 중" }, { id: "work", label: "작업 중" }, { id: "done", label: "완료" }, { id: "idle", label: "대기" }];
@@ -113,11 +113,11 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
-    // where was i — 칸마다 「다음」 한 줄
+    // 칸마다 「다음」 한 줄(pmap board)
     this.info = {};
     this.lastRender = Date.now();
     if (checking()) return;
-    // herdr 명령: where-was-i-agents.next — 가장 오래 기다린 칸으로(⌘⌥W)
+    // herdr 명령: here-agents.next — 가장 오래 기다린 칸으로(⌘⌥W)
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -141,7 +141,7 @@ export default class Agents extends View {
       }
       // 탭 이름은 board 를 읽은 뒤에 — 세션 이름(info)이 있어야 붙인다
       if (read) this.syncTabNames();
-      // 복사본은 기록이 새것이라 처음엔 전부 「방금」이 된다 — 한 번만 where was i 시각으로 채운다
+      // 복사본은 기록이 새것이라 처음엔 전부 「방금」이 된다 — 한 번만 pmap 시각으로 채운다
       if (!this.infoLoaded && localStorage.getItem("seeded") !== "1") {
         for (const a of agents()) {
           const since = this.info[a.address]?.since;
@@ -202,7 +202,7 @@ export default class Agents extends View {
     return bg && a.status !== "blocked" ? "working" : a.status;
   }
 
-  // 목록 맨 위 「기다리는 중 · 작업 중」 — where was i 보드와 같은 표기. 오래된 것이 위.
+  // 상태 묶음(기다리는 중 · 작업 중 · 완료 · 대기). 기다림 · 작업은 오래된 것이 위.
   wwiRows(t, list, name, now) {
     const at = (a) => {
       const i = this.info?.[a.address];
@@ -291,7 +291,7 @@ export default class Agents extends View {
       const s = a.status === "done" ? "idle" : a.status;
       const prev = this.changed[a.address];
       if (prev?.s === s) continue;
-      if (!prev && !this.infoLoaded) continue;  // 처음 보는 칸은 where was i 시각을 받은 뒤에 적는다
+      if (!prev && !this.infoLoaded) continue;  // 처음 보는 칸은 pmap 시각을 받은 뒤에 적는다
       this.changed[a.address] = { s, at: prev ? now : this.info?.[a.address]?.since || now };
       dirty = true;
     }

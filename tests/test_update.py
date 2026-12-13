@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 PMAP_SCRIPT = str(REPO / "pmap.py")
-PANEL_MAIN_JS = REPO / "herdr-mod" / "where-was-i" / "main.js"
+PANEL_MAIN_JS = REPO / "herdr-mod" / "here" / "main.js"
 SCRIPTS_DIR = str(REPO / "scripts")
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
@@ -21,7 +21,7 @@ if SCRIPTS_DIR not in sys.path:
 import herdr_setup  # noqa: E402
 
 
-BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — where-was-i-agents 를 다시 맞춰야 함"
+BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — here-agents 를 다시 맞춰야 함"
 
 
 def _git(cwd, *args):
@@ -69,13 +69,13 @@ class UpdateTests(unittest.TestCase):
         # 초기 파일 작성 및 push
         (self.pusher / "pmap.py").write_text("# stub pmap\n", encoding="utf-8")
         (self.pusher / "wwi_hook.py").write_text("# stub hook\n", encoding="utf-8")
-        panel_src = self.pusher / "herdr-mod" / "where-was-i"
-        agents_src = self.pusher / "herdr-mod" / "where-was-i-agents"
-        usage_src = self.pusher / "herdr-mod" / "cli-usage"
+        panel_src = self.pusher / "herdr-mod" / "here"
+        agents_src = self.pusher / "herdr-mod" / "here-agents"
+        usage_src = self.pusher / "herdr-mod" / "here-usage"
         panel_src.mkdir(parents=True)
         agents_src.mkdir(parents=True)
         usage_src.mkdir(parents=True)
-        (panel_src / "mod.json").write_text('{"place": "none", "title": "where was i"}\n', encoding="utf-8")
+        (panel_src / "mod.json").write_text('{"place": "none", "title": "Here"}\n', encoding="utf-8")
         (panel_src / "main.js").write_text('const P = "__WWI_PMAP__"; // panel v1\n', encoding="utf-8")
         (agents_src / "mod.json").write_text('{ "place": "none", "title": "Agents" }\n', encoding="utf-8")
         (agents_src / "main.js").write_text('const P = "__WWI_PMAP__"; // agents v1\n', encoding="utf-8")
@@ -89,15 +89,15 @@ class UpdateTests(unittest.TestCase):
         self._config_git(self.work)
 
         # 임시 설치 상태 구성(패널 · 합친 Agents 목록 · 레이아웃 · 단축키 · 훅이 이미 깔린 상태)
-        self.panel_dst = self.app_dir / "mods" / "where-was-i"
-        self.agents_dst = self.app_dir / "mods" / "where-was-i-agents"
-        self.usage_dst = self.app_dir / "mods" / "cli-usage"
+        self.panel_dst = self.app_dir / "mods" / "here"
+        self.agents_dst = self.app_dir / "mods" / "here-agents"
+        self.usage_dst = self.app_dir / "mods" / "here-usage"
         self.board_dst = self.app_dir / "mods" / "where-was-i-board"
         self.panel_dst.mkdir(parents=True)
         self.agents_dst.mkdir(parents=True)
         self.usage_dst.mkdir(parents=True)
         pmap_str = str(self.work / "pmap.py")
-        (self.panel_dst / "mod.json").write_text('{"place": "none", "title": "where was i"}\n', encoding="utf-8")
+        (self.panel_dst / "mod.json").write_text('{"place": "none", "title": "Here"}\n', encoding="utf-8")
         (self.panel_dst / "main.js").write_text(f'const P = "{pmap_str}"; // panel v1\n', encoding="utf-8")
         (self.agents_dst / "mod.json").write_text('{ "place": "none", "title": "Agents" }\n', encoding="utf-8")
         (self.agents_dst / "main.js").write_text(f'const P = "{pmap_str}"; // agents v1\n', encoding="utf-8")
@@ -113,14 +113,14 @@ class UpdateTests(unittest.TestCase):
                     "id": "sidebar-lists",
                     "children": [
                         {"id": "spaces", "type": "block", "content": {"mod": "spaces"}},
-                        {"id": "agents", "type": "block", "content": {"mod": "where-was-i-agents"}, "size": {"weight": 1.6}},
+                        {"id": "agents", "type": "block", "content": {"mod": "here-agents"}, "size": {"weight": 1.6}},
                     ],
                 },
                 {
                     "id": "work-body",
                     "children": [
                         {"id": "main", "type": "block", "content": {"mod": "terminal"}},
-                        {"id": "where-was-i", "type": "block", "content": {"mod": "where-was-i"}},
+                        {"id": "here", "type": "block", "content": {"mod": "here"}},
                     ],
                 },
             ],
@@ -128,11 +128,11 @@ class UpdateTests(unittest.TestCase):
 
         self.keys_path = self.app_dir / "keys.json"
         self.keys_path.write_text(json.dumps({
-            "global": {"cmd-shift-i": "layout.toggle:where-was-i"},
+            "global": {"cmd-shift-i": "layout.toggle:here"},
             "layout:main": {"cmd-alt-i": "layout.switch:main-progress"},
             "layout:main-progress": {
                 "cmd-alt-i": "layout.switch:main",
-                "cmd-alt-w": "where-was-i-agents.next",
+                "cmd-alt-w": "here-agents.next",
             },
         }, ensure_ascii=False), encoding="utf-8")
 
@@ -155,13 +155,13 @@ class UpdateTests(unittest.TestCase):
             patch.object(herdr_setup, "APP", str(self.app_dir)),
             patch.object(herdr_setup, "REPO", str(self.work)),
             patch.object(herdr_setup, "HOOK_SCRIPT", str(self.work / "wwi_hook.py")),
-            patch.object(herdr_setup, "MOD_SRC", str(self.work / "herdr-mod" / "where-was-i")),
+            patch.object(herdr_setup, "MOD_SRC", str(self.work / "herdr-mod" / "here")),
             patch.object(herdr_setup, "MOD_DST", str(self.panel_dst)),
-            patch.object(herdr_setup, "AGENTS_SRC", str(self.work / "herdr-mod" / "where-was-i-agents"), create=True),
+            patch.object(herdr_setup, "AGENTS_SRC", str(self.work / "herdr-mod" / "here-agents"), create=True),
             patch.object(herdr_setup, "AGENTS_DST", str(self.agents_dst), create=True),
-            patch.object(herdr_setup, "USAGE_SRC", str(self.work / "herdr-mod" / "cli-usage"), create=True),
+            patch.object(herdr_setup, "USAGE_SRC", str(self.work / "herdr-mod" / "here-usage"), create=True),
             patch.object(herdr_setup, "USAGE_DST", str(self.usage_dst), create=True),
-            patch.object(herdr_setup, "AGENTS_BASE", str(self.work / "herdr-mod" / "where-was-i-agents" / "BASE.sha256"), create=True),
+            patch.object(herdr_setup, "AGENTS_BASE", str(self.work / "herdr-mod" / "here-agents" / "BASE.sha256"), create=True),
             patch.object(herdr_setup, "HERDR_AGENTS_JS", str(self.app_dir / "mods" / "agents" / "main.js"), create=True),
             patch.object(herdr_setup, "BOARD_DST", str(self.board_dst), create=True),
             patch.object(herdr_setup, "LAYOUT", str(self.layout_path)),
@@ -196,8 +196,8 @@ class UpdateTests(unittest.TestCase):
         _git(repo, "config", "user.email", "test@example.com")
 
     def _push_agents_main_js_change(self, content):
-        (self.pusher / "herdr-mod" / "where-was-i-agents" / "main.js").write_text(content, encoding="utf-8")
-        _git(self.pusher, "add", "herdr-mod/where-was-i-agents/main.js")
+        (self.pusher / "herdr-mod" / "here-agents" / "main.js").write_text(content, encoding="utf-8")
+        _git(self.pusher, "add", "herdr-mod/here-agents/main.js")
         _git(self.pusher, "commit", "-m", "update agents main.js")
         _git(self.pusher, "push", "origin", "main")
         return _git(self.pusher, "rev-parse", "HEAD")
@@ -339,13 +339,13 @@ class UpdateTests(unittest.TestCase):
                     "id": "work-body",
                     "children": [
                         {"id": "main", "type": "block", "content": {"mod": "terminal"}},
-                        {"id": "where-was-i", "type": "block", "content": {"mod": "where-was-i"}},
+                        {"id": "here", "type": "block", "content": {"mod": "here"}},
                     ],
                 },
             ],
         }, ensure_ascii=False), encoding="utf-8")
         self.keys_path.write_text(json.dumps({
-            "global": {"cmd-shift-i": "layout.toggle:where-was-i"},
+            "global": {"cmd-shift-i": "layout.toggle:here"},
             "layout:main": {"cmd-alt-i": "layout.switch:main-progress"},
             "layout:main-progress": {
                 "cmd-alt-i": "layout.switch:main",
@@ -364,12 +364,12 @@ class UpdateTests(unittest.TestCase):
 
         saved_layout = json.loads(self.layout_path.read_text(encoding="utf-8"))
         children = saved_layout["children"][0]["children"]
-        self.assertEqual([c["content"]["mod"] for c in children], ["spaces", "where-was-i-agents"])
+        self.assertEqual([c["content"]["mod"] for c in children], ["spaces", "here-agents"])
         self.assertEqual(children[1]["id"], "agents-original")
         self.assertEqual(children[1]["size"], {"weight": 1.6})
 
         saved_keys = json.loads(self.keys_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved_keys["layout:main-progress"]["cmd-alt-w"], "where-was-i-agents.next")
+        self.assertEqual(saved_keys["layout:main-progress"]["cmd-alt-w"], "here-agents.next")
         self.assertNotIn("cmd-alt-b", saved_keys["layout:main-progress"])
 
     def test_update_warns_when_agents_base_changed(self):

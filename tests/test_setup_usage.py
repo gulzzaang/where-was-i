@@ -39,16 +39,16 @@ def _expected_status_row(orig_id="status", orig_size=None):
         "size": {"px": 28} if orig_size is None else orig_size,
         "children": [
             {"id": "status-main", "type": "block", "content": {"mod": "workspace-status"}, "size": {"px": 470}},
-            {"id": "status-usage", "type": "block", "content": {"mod": "cli-usage"}, "size": {"weight": 1}},
+            {"id": "status-usage", "type": "block", "content": {"mod": "here-usage"}, "size": {"weight": 1}},
         ],
     }
 
 
 def _layout_with_status(status_block=None, with_panel=False, merged_agents=False):
-    agents_mod = "where-was-i-agents" if merged_agents else "agents"
+    agents_mod = "here-agents" if merged_agents else "agents"
     work_children = [{"id": "main", "type": "block", "content": {"mod": "terminal"}}]
     if with_panel:
-        work_children.append({"id": "where-was-i", "type": "block", "content": {"mod": "where-was-i"}})
+        work_children.append({"id": "here", "type": "block", "content": {"mod": "here"}})
     children = [
         {
             "id": "sidebar-lists",
@@ -66,8 +66,8 @@ def _layout_with_status(status_block=None, with_panel=False, merged_agents=False
 
 class UsageConstantsTests(unittest.TestCase):
     def test_usage_constants_defined(self):
-        self.assertEqual(herdr_setup.USAGE_SRC, os.path.join(herdr_setup.REPO, "herdr-mod", "cli-usage"))
-        self.assertEqual(herdr_setup.USAGE_DST, os.path.join(herdr_setup.APP, "mods", "cli-usage"))
+        self.assertEqual(herdr_setup.USAGE_SRC, os.path.join(herdr_setup.REPO, "herdr-mod", "here-usage"))
+        self.assertEqual(herdr_setup.USAGE_DST, os.path.join(herdr_setup.APP, "mods", "here-usage"))
 
 
 class UseUsageStatusTests(unittest.TestCase):
@@ -138,7 +138,7 @@ class UseUsageStatusTests(unittest.TestCase):
             }
         )
         layout["children"].append(
-            {"id": "custom-usage", "type": "block", "content": {"mod": "cli-usage"}, "size": {"px": 200}}
+            {"id": "custom-usage", "type": "block", "content": {"mod": "here-usage"}, "size": {"px": 200}}
         )
         before = json.dumps(layout, sort_keys=True, ensure_ascii=False)
 
@@ -157,7 +157,7 @@ class UseUsageStatusTests(unittest.TestCase):
         self.assertEqual(json.dumps(layout, sort_keys=True, ensure_ascii=False), before)
 
     def test_appends_usage_block_to_work_column_when_workspace_status_missing(self):
-        # Herdr 0.1.21 기본 레이아웃: workspace-status 가 없으면 work column 맨 끝에 cli-usage 블록을 붙인다
+        # Herdr 0.1.21 기본 레이아웃: workspace-status 가 없으면 work column 맨 끝에 here-usage 블록을 붙인다
         layout = {
             "id": "root",
             "type": "row",
@@ -178,7 +178,7 @@ class UseUsageStatusTests(unittest.TestCase):
             "id": "status-usage",
             "type": "block",
             "size": {"px": 26},
-            "content": {"mod": "cli-usage"},
+            "content": {"mod": "here-usage"},
         }
 
         first = herdr_setup.use_usage_status(layout)
@@ -221,9 +221,9 @@ class InstallUsageTests(unittest.TestCase):
         (self.usage_src / "mod.json").write_text('{ "place": "none", "title": "CLI 사용량" }', encoding="utf-8")
         (self.usage_src / "main.js").write_text("export default class CliUsage {}\n", encoding="utf-8")
 
-        self.panel_dst = self.app_dir / "mods" / "where-was-i"
-        self.agents_dst = self.app_dir / "mods" / "where-was-i-agents"
-        self.usage_dst = self.app_dir / "mods" / "cli-usage"
+        self.panel_dst = self.app_dir / "mods" / "here"
+        self.agents_dst = self.app_dir / "mods" / "here-agents"
+        self.usage_dst = self.app_dir / "mods" / "here-usage"
         self.board_dst = self.app_dir / "mods" / "where-was-i-board"
         self.layout_path = self.layouts_dir / "main-progress.json"
         self.keys_path = self.app_dir / "keys.json"
@@ -330,12 +330,12 @@ class RunUpdateUsageTests(unittest.TestCase):
 
         (self.pusher / "pmap.py").write_text("# stub pmap\n", encoding="utf-8")
         (self.pusher / "wwi_hook.py").write_text("# stub hook\n", encoding="utf-8")
-        panel_src = self.pusher / "herdr-mod" / "where-was-i"
-        agents_src = self.pusher / "herdr-mod" / "where-was-i-agents"
-        usage_src = self.pusher / "herdr-mod" / "cli-usage"
+        panel_src = self.pusher / "herdr-mod" / "here"
+        agents_src = self.pusher / "herdr-mod" / "here-agents"
+        usage_src = self.pusher / "herdr-mod" / "here-usage"
         for d in (panel_src, agents_src, usage_src):
             d.mkdir(parents=True)
-        (panel_src / "mod.json").write_text('{"place": "none", "title": "where was i"}\n', encoding="utf-8")
+        (panel_src / "mod.json").write_text('{"place": "none", "title": "Here"}\n', encoding="utf-8")
         (panel_src / "main.js").write_text('const P = "__WWI_PMAP__"; // panel v1\n', encoding="utf-8")
         (agents_src / "mod.json").write_text('{ "place": "none", "title": "Agents" }\n', encoding="utf-8")
         (agents_src / "main.js").write_text('const P = "__WWI_PMAP__"; // agents v1\n', encoding="utf-8")
@@ -349,14 +349,14 @@ class RunUpdateUsageTests(unittest.TestCase):
         self._config_git(self.work)
 
         # 임시 설치 상태: panel · agents 는 이미 설치되어 있고, usage 는 아직 설치되지 않은 상태
-        self.panel_dst = self.app_dir / "mods" / "where-was-i"
-        self.agents_dst = self.app_dir / "mods" / "where-was-i-agents"
-        self.usage_dst = self.app_dir / "mods" / "cli-usage"
+        self.panel_dst = self.app_dir / "mods" / "here"
+        self.agents_dst = self.app_dir / "mods" / "here-agents"
+        self.usage_dst = self.app_dir / "mods" / "here-usage"
         self.board_dst = self.app_dir / "mods" / "where-was-i-board"
         self.panel_dst.mkdir(parents=True)
         self.agents_dst.mkdir(parents=True)
         pmap_str = str(self.work / "pmap.py")
-        (self.panel_dst / "mod.json").write_text('{"place": "none", "title": "where was i"}\n', encoding="utf-8")
+        (self.panel_dst / "mod.json").write_text('{"place": "none", "title": "Here"}\n', encoding="utf-8")
         (self.panel_dst / "main.js").write_text(f'const P = "{pmap_str}"; // panel v1\n', encoding="utf-8")
         (self.agents_dst / "mod.json").write_text('{ "place": "none", "title": "Agents" }\n', encoding="utf-8")
         (self.agents_dst / "main.js").write_text(f'const P = "{pmap_str}"; // agents v1\n', encoding="utf-8")
@@ -380,11 +380,11 @@ class RunUpdateUsageTests(unittest.TestCase):
         self.keys_path.write_text(
             json.dumps(
                 {
-                    "global": {"cmd-shift-i": "layout.toggle:where-was-i"},
+                    "global": {"cmd-shift-i": "layout.toggle:here"},
                     "layout:main": {"cmd-alt-i": "layout.switch:main-progress"},
                     "layout:main-progress": {
                         "cmd-alt-i": "layout.switch:main",
-                        "cmd-alt-w": "where-was-i-agents.next",
+                        "cmd-alt-w": "here-agents.next",
                     },
                 },
                 ensure_ascii=False,
@@ -420,13 +420,13 @@ class RunUpdateUsageTests(unittest.TestCase):
             patch.object(herdr_setup, "APP", str(self.app_dir)),
             patch.object(herdr_setup, "REPO", str(self.work)),
             patch.object(herdr_setup, "HOOK_SCRIPT", str(self.work / "wwi_hook.py")),
-            patch.object(herdr_setup, "MOD_SRC", str(self.work / "herdr-mod" / "where-was-i")),
+            patch.object(herdr_setup, "MOD_SRC", str(self.work / "herdr-mod" / "here")),
             patch.object(herdr_setup, "MOD_DST", str(self.panel_dst)),
-            patch.object(herdr_setup, "AGENTS_SRC", str(self.work / "herdr-mod" / "where-was-i-agents")),
+            patch.object(herdr_setup, "AGENTS_SRC", str(self.work / "herdr-mod" / "here-agents")),
             patch.object(herdr_setup, "AGENTS_DST", str(self.agents_dst)),
-            patch.object(herdr_setup, "USAGE_SRC", str(self.work / "herdr-mod" / "cli-usage"), create=True),
+            patch.object(herdr_setup, "USAGE_SRC", str(self.work / "herdr-mod" / "here-usage"), create=True),
             patch.object(herdr_setup, "USAGE_DST", str(self.usage_dst), create=True),
-            patch.object(herdr_setup, "AGENTS_BASE", str(self.work / "herdr-mod" / "where-was-i-agents" / "BASE.sha256")),
+            patch.object(herdr_setup, "AGENTS_BASE", str(self.work / "herdr-mod" / "here-agents" / "BASE.sha256")),
             patch.object(herdr_setup, "HERDR_AGENTS_JS", str(self.app_dir / "mods" / "agents" / "main.js")),
             patch.object(herdr_setup, "BOARD_DST", str(self.board_dst)),
             patch.object(herdr_setup, "LAYOUT", str(self.layout_path)),
@@ -503,7 +503,7 @@ class RunUpdateUsageTests(unittest.TestCase):
         self.assertEqual(len(layout_writes), 1, msg=f"LAYOUT 은 한 번만 저장해야 함: {layout_writes}")
         saved_layout = json.loads(self.layout_path.read_text(encoding="utf-8"))
         sidebar_children = saved_layout["children"][0]["children"]
-        self.assertEqual(sidebar_children[1]["content"], {"mod": "where-was-i-agents"})
+        self.assertEqual(sidebar_children[1]["content"], {"mod": "here-agents"})
         self.assertEqual(saved_layout["children"][-1], _expected_status_row("status", {"px": 28}))
 
     def test_run_update_says_skip_message_when_status_host_missing(self):
@@ -548,9 +548,9 @@ class UninstallUsageTests(unittest.TestCase):
         trash = home / ".Trash"
         trash.mkdir(parents=True)
         app_dir = home / ".config" / "herdr-app"
-        panel_dst = app_dir / "mods" / "where-was-i"
-        agents_dst = app_dir / "mods" / "where-was-i-agents"
-        usage_dst = app_dir / "mods" / "cli-usage"
+        panel_dst = app_dir / "mods" / "here"
+        agents_dst = app_dir / "mods" / "here-agents"
+        usage_dst = app_dir / "mods" / "here-usage"
         board_dst = app_dir / "mods" / "where-was-i-board"
         for d in (panel_dst, agents_dst, usage_dst):
             d.mkdir(parents=True)
@@ -579,7 +579,7 @@ class UninstallUsageTests(unittest.TestCase):
 
         self.assertFalse(usage_dst.exists())
         trashed = [p.name for p in trash.iterdir()]
-        self.assertTrue(any(name.startswith("cli-usage-") for name in trashed), msg=f"trashed={trashed}")
+        self.assertTrue(any(name.startswith("here-usage-") for name in trashed), msg=f"trashed={trashed}")
         self.assertIn(f"휴지통으로: {usage_dst}", buf.getvalue())
 
 

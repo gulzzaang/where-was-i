@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""where was i — herdr 패널 · 합친 Agents 목록 · Claude Code 훅 설치 · 지우기.
+"""Here — herdr 패널 · 합친 Agents 목록 · 사용량 줄 · 설정 판 · Claude Code 훅 설치 · 지우기.
 
-  python3 scripts/herdr_setup.py install    패널 · 목록 · 사용량 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
+예전 이름은 where was i(12-13 Here 로 바꿈) — install · update 가 예전 mod 폴더 · 레이아웃 · 단축키를 새 이름으로 옮긴다.
+
+  python3 scripts/herdr_setup.py install    패널 · 목록 · 사용량 · 설정 판 복사 · 레이아웃(main-progress) · 단축키 · Claude 훅(토큰 0)
   python3 scripts/herdr_setup.py update     새로 받고(git pull) 바뀐 mod 파일만 다시 복사 — 고치던 작업본은 건너뜀
   python3 scripts/herdr_setup.py auto-update on|off|status   세션을 열 때 한 시간에 한 번 update 할지
   python3 scripts/herdr_setup.py uninstall  위를 모두 걷는다(패널 · 목록 · 사용량 · 레이아웃은 휴지통으로, 단축키 · 훅은 우리 것만)
@@ -10,12 +12,13 @@
 
 진행 지도 화면 사이드바의 Agents 목록 맨 위에 기다리는 중 · 작업 중(보드 표기) — 아래는 herdr 기본 목록 그대로.
 herdr 기본 Agents 가 바뀌면 install · update 가 알려 준다.
-상태줄(workspace-status)은 상태 칸 · CLI 사용량(cli-usage) 칸을 담은 row 로 바꾼다.
+상태줄(workspace-status)은 상태 칸 · 사용량(here-usage) 칸을 담은 row 로 바꾼다.
 
 단축키
   ⌘⇧I  오른쪽 패널 숨김 · 보임 (숨기면 기록을 읽지 않는다)
   ⌘⌥I  아예 켜기 · 끄기 (기본 화면 main ↔ 진행 지도 화면 main-progress)
   ⌘⌥W  가장 오래 기다린 칸으로 (진행 지도 화면)
+  ⌘⇧,  Here 설정 (기능 켜기 · 끄기, 업데이트)
 """
 import hashlib, json, os, shutil, subprocess, sys, time
 
@@ -26,15 +29,21 @@ CLAUDE_SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK_SCRIPT = os.path.join(REPO, "wwi_hook.py")
 HOOK_MARKER = "wwi_hook.py"
-MOD_SRC = os.path.join(REPO, "herdr-mod", "where-was-i")
-MOD_DST = os.path.join(APP, "mods", "where-was-i")
-AGENTS_SRC = os.path.join(REPO, "herdr-mod", "where-was-i-agents")
-AGENTS_DST = os.path.join(APP, "mods", "where-was-i-agents")
+MOD_SRC = os.path.join(REPO, "herdr-mod", "here")
+MOD_DST = os.path.join(APP, "mods", "here")
+AGENTS_SRC = os.path.join(REPO, "herdr-mod", "here-agents")
+AGENTS_DST = os.path.join(APP, "mods", "here-agents")
 AGENTS_BASE = os.path.join(AGENTS_SRC, "BASE.sha256")
-USAGE_SRC = os.path.join(REPO, "herdr-mod", "cli-usage")
-USAGE_DST = os.path.join(APP, "mods", "cli-usage")
+USAGE_SRC = os.path.join(REPO, "herdr-mod", "here-usage")
+USAGE_DST = os.path.join(APP, "mods", "here-usage")
+SETTINGS_SRC = os.path.join(REPO, "herdr-mod", "here-settings")
+SETTINGS_DST = os.path.join(APP, "mods", "here-settings")
+SHARED_DIR = os.path.join(REPO, "herdr-mod", "_shared")  # 모든 mod 폴더에 같이 복사하는 파일(기능 등록부 features.js)
 HERDR_AGENTS_JS = os.path.join(APP, "mods", "agents", "main.js")
 BOARD_DST = os.path.join(APP, "mods", "where-was-i-board")  # 예전 판 설치를 걷기 위해서만 남긴다
+# where was i 시절 이름 — install · update 가 휴지통으로 보내고 레이아웃 · 단축키를 새 이름으로 옮긴다
+OLD_DSTS = [os.path.join(APP, "mods", n) for n in ("where-was-i", "where-was-i-agents", "cli-usage")]
+RENAMED_MODS = {"where-was-i": "here", "where-was-i-agents": "here-agents", "cli-usage": "here-usage"}
 LAYOUT = os.path.join(APP, "layouts", "main-progress.json")
 KEYS = os.path.join(APP, "keys.json")
 CACHE = os.path.join(HOME, ".cache", "where-was-i")
@@ -42,15 +51,18 @@ AUTO_FLAG = os.path.join(CACHE, "auto-update.on")
 UPDATE_STAMP = os.path.join(CACHE, "update.stamp")
 UPDATE_LOG = os.path.join(CACHE, "update.log")
 UPDATE_WARN = os.path.join(CACHE, "update.warn")
-OURS = [("global", "cmd-shift-i", "layout.toggle:where-was-i"),
+OURS = [("global", "cmd-shift-i", "layout.toggle:here"),
+        ("global", "cmd-shift-,", "mod.open:here-settings"),
         ("layout:main", "cmd-alt-i", "layout.switch:main-progress"),
         ("layout:main-progress", "cmd-alt-i", "layout.switch:main"),
-        ("layout:main-progress", "cmd-alt-w", "where-was-i-agents.next")]
+        ("layout:main-progress", "cmd-alt-w", "here-agents.next")]
 # 예전 판이 넣었다가 뺀 단축키 — 값이 그대로면 install · update · uninstall 이 걷는다
 OLD_KEYS = [("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),  # 보드의 ⌘⌥W(12-01 저녁 뺌)
             ("layout:main-progress", "cmd-alt-b", "layout.toggle:board"),  # 보드 숨김 · 보임(12-01 저녁 뺌)
-            ("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide")]  # 넓은 보드(12-01 뺌)
-BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — where-was-i-agents 를 다시 맞춰야 함"
+            ("layout:main-progress", "cmd-alt-a", "where-was-i-board.wide"),  # 넓은 보드(12-01 뺌)
+            ("global", "cmd-shift-i", "layout.toggle:where-was-i"),  # where was i 이름(12-13 Here 로 바꿈)
+            ("layout:main-progress", "cmd-alt-w", "where-was-i-agents.next")]
+BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — here-agents 를 다시 맞춰야 함"
 
 
 def _drop_old_keys(k):
@@ -75,8 +87,8 @@ HOOK_SPECS = [
     ("Notification", None, True, 3),
     ("Stop", None, True, 3),
 ]
-BLOCK = {"id": "where-was-i", "type": "block", "size": {"px": 400}, "min": 300, "max": 800, "resizable": True,
-         "background": "chrome", "radius": 10, "border": {"width": 1, "color": "border"}, "content": {"mod": "where-was-i"}}
+BLOCK = {"id": "here", "type": "block", "size": {"px": 400}, "min": 300, "max": 800, "resizable": True,
+         "background": "chrome", "radius": 10, "border": {"width": 1, "color": "border"}, "content": {"mod": "here"}}
 
 
 def app(*args):
@@ -130,28 +142,48 @@ def _find_sheet_side_part(n, part):
     return None
 
 
-def copy_mod(src, dst, pmap_path):
-    """mod.json · 바로 아래 *.js · 하위 폴더 *.svg 를 설치 자리에 쓴다(main.js 만 경로 치환). 내용이 같은 파일은 다시 쓰지 않는다."""
-    os.makedirs(dst, exist_ok=True)
+# mod 폴더에서 설치 자리로 옮기는 파일 — 코드 · 그림 · mod 가 부르는 도우미 스크립트. 시험 · 편집기 설정은 뺀다.
+COPY_EXT = (".js", ".mjs", ".cjs", ".json", ".svg", ".png", ".sh", ".py", ".sql", ".awk")
+SKIP_NAMES = {"jsconfig.json", "package.json", "package-lock.json", "BASE.sha256"}
+SKIP_DIRS = {"test", "tests", "node_modules", "__pycache__"}
+
+
+def _mod_files(src):
+    """src 아래 옮길 파일의 상대 경로. mod.json · main.js 먼저, 나머지는 이름 순."""
     names = []
     for name in ("mod.json", "main.js"):
         if not os.path.isfile(os.path.join(src, name)):
             raise FileNotFoundError(os.path.join(src, name))  # 빠지면 설치가 성공처럼 끝나지 않게 멈춘다
         names.append(name)
-    for name in sorted(os.listdir(src)):
-        if name.endswith(".js") and name != "main.js" and os.path.isfile(os.path.join(src, name)):
-            names.append(name)
-    # 하위 폴더의 *.svg(사용량 동그라미 같은 그림)도 같은 자리로
-    for sub in sorted(os.listdir(src)):
-        if os.path.isdir(os.path.join(src, sub)):
-            for name in sorted(os.listdir(os.path.join(src, sub))):
-                if name.endswith(".svg"):
-                    names.append(os.path.join(sub, name))
+    found = []
+    for root, dirs, files in os.walk(src):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        for name in files:
+            rel = os.path.relpath(os.path.join(root, name), src)
+            if rel in ("mod.json", "main.js") or name in SKIP_NAMES or name.endswith(".d.ts"):
+                continue
+            if name.endswith(COPY_EXT):
+                found.append(rel)
+    # 예전 동작 그대로: 바로 아래 *.js 를 먼저, 그다음 하위 폴더
+    top = sorted(r for r in found if os.sep not in r)
+    deep = sorted(r for r in found if os.sep in r)
+    return names + top + deep
+
+
+def copy_mod(src, dst, pmap_path, shared=None):
+    """mod 폴더를 설치 자리에 쓴다 — *.js 의 __WWI_PMAP__ 는 pmap.py 경로로 바꾼다. 내용이 같은 파일은 다시 쓰지 않는다.
+
+    shared 를 주면 그 폴더의 *.js(기능 등록부 등)도 mod 폴더 바로 아래에 같이 쓴다.
+    """
+    os.makedirs(dst, exist_ok=True)
+    items = [(os.path.join(src, rel), rel) for rel in _mod_files(src)]
+    if shared and os.path.isdir(shared):
+        items += [(os.path.join(shared, n), n) for n in sorted(os.listdir(shared)) if n.endswith(".js")]
     changed = []
-    for name in names:
-        with open(os.path.join(src, name), encoding="utf-8") as f:
+    for path_src, name in items:
+        with open(path_src, encoding="utf-8") as f:
             text = f.read()
-        if name == "main.js":
+        if name.endswith((".js", ".mjs", ".cjs")):
             text = text.replace("__WWI_PMAP__", pmap_path)
         path = os.path.join(dst, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -163,14 +195,45 @@ def copy_mod(src, dst, pmap_path):
             continue
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+        if name.endswith((".sh", ".py")):
+            os.chmod(path, 0o755)
         changed.append(name)
     return changed
 
 
-def use_merged_agents(layout):
-    """사이드바의 herdr 기본 Agents 블록을 합친 목록(where-was-i-agents)으로 바꾸고 예전 보드 블록은 부모에서 뺀다.
+def migrate_layout(layout):
+    """where was i 시절 이름을 Here 로 — 블록의 mod 이름과 패널 블록 id. 바꿨으면 True."""
+    changed = False
 
-    "changed" | "exists" | "no-host" — agents 블록도 where-was-i-agents 블록도 없으면 레이아웃을 건드리지 않는다.
+    def walk(n):
+        nonlocal changed
+        if not isinstance(n, dict):
+            return
+        content = n.get("content")
+        if isinstance(content, dict) and content.get("mod") in RENAMED_MODS:
+            content["mod"] = RENAMED_MODS[content["mod"]]
+            changed = True
+        if n.get("id") == "where-was-i":
+            n["id"] = "here"
+            changed = True
+        for c in n.get("children") or []:
+            walk(c)
+
+    walk(layout)
+    return changed
+
+
+def trash_old_mods(say=print):
+    """where was i 시절 mod 폴더를 휴지통으로."""
+    for p in OLD_DSTS:
+        if to_trash(p):
+            say("예전 이름 mod 폴더 휴지통으로: " + p)
+
+
+def use_merged_agents(layout):
+    """사이드바의 herdr 기본 Agents 블록을 합친 목록(here-agents)으로 바꾸고 예전 보드 블록은 부모에서 뺀다.
+
+    "changed" | "exists" | "no-host" — agents 블록도 here-agents 블록도 없으면 레이아웃을 건드리지 않는다.
     """
     changed = False
 
@@ -194,22 +257,22 @@ def use_merged_agents(layout):
     strip_board_blocks(layout)
     host = _find_block(layout, "agents") or _find_sheet_side_part(layout, "agents")
     if host:
-        host["content"] = {"mod": "where-was-i-agents"}
+        host["content"] = {"mod": "here-agents"}
         host["size"] = {"weight": 1.6}
         changed = True
     if changed:
         return "changed"
-    if _find_block(layout, "where-was-i-agents"):
+    if _find_block(layout, "here-agents"):
         return "exists"
     return "no-host"
 
 
 def use_usage_status(layout):
-    """상태줄(workspace-status) 블록을 「상태 · CLI 사용량」 row 로 바꾼다.
+    """상태줄(workspace-status) 블록을 「상태 · 사용량」 row 로 바꾼다.
 
-    "changed" | "exists" | "no-host" — cli-usage 가 이미 있으면 그대로 두고, 상태줄 블록도 cli-usage 블록도 없으면 레이아웃을 건드리지 않는다.
+    "changed" | "exists" | "no-host" — here-usage 가 이미 있으면 그대로 두고, 상태줄 블록도 here-usage 블록도 없으면 레이아웃을 건드리지 않는다.
     """
-    if _find_block(layout, "cli-usage"):
+    if _find_block(layout, "here-usage"):
         return "exists"
     host = _find_block(layout, "workspace-status")
     if host:
@@ -219,7 +282,7 @@ def use_usage_status(layout):
             "size": host.get("size"),
             "children": [
                 {"id": "status-main", "type": "block", "content": {"mod": "workspace-status"}, "size": {"px": 470}},
-                {"id": "status-usage", "type": "block", "content": {"mod": "cli-usage"}, "size": {"weight": 1}},
+                {"id": "status-usage", "type": "block", "content": {"mod": "here-usage"}, "size": {"weight": 1}},
             ],
         }
         host.clear()
@@ -229,7 +292,7 @@ def use_usage_status(layout):
     work = find(layout, "work")
     if work and work.get("type") == "column":
         work.setdefault("children", []).append(
-            {"id": "status-usage", "type": "block", "size": {"px": 26}, "content": {"mod": "cli-usage"}}
+            {"id": "status-usage", "type": "block", "size": {"px": 26}, "content": {"mod": "here-usage"}}
         )
         return "changed"
     return "no-host"
@@ -379,12 +442,16 @@ def check():
 def install():
     check()
     pmap_path = os.path.join(REPO, "pmap.py")
-    copy_mod(MOD_SRC, MOD_DST, pmap_path)
+    copy_mod(MOD_SRC, MOD_DST, pmap_path, SHARED_DIR)
     print("패널 복사:", MOD_DST, "(기록 읽기:", pmap_path + ")")
-    copy_mod(AGENTS_SRC, AGENTS_DST, pmap_path)
+    copy_mod(AGENTS_SRC, AGENTS_DST, pmap_path, SHARED_DIR)
     print("목록 복사:", AGENTS_DST)
-    copy_mod(USAGE_SRC, USAGE_DST, pmap_path)
+    copy_mod(USAGE_SRC, USAGE_DST, pmap_path, SHARED_DIR)
     print("사용량 복사:", USAGE_DST)
+    if os.path.isdir(SETTINGS_SRC):
+        copy_mod(SETTINGS_SRC, SETTINGS_DST, pmap_path, SHARED_DIR)
+        print("설정 판 복사:", SETTINGS_DST)
+    trash_old_mods()
     if to_trash(BOARD_DST):
         print("예전 보드 폴더 휴지통으로:", BOARD_DST)
     if not os.path.exists(LAYOUT):
@@ -398,8 +465,8 @@ def install():
         sys.exit(1)
     with open(LAYOUT, encoding="utf-8") as f:
         d = json.load(f)
-    layout_changed = False
-    if not find(d, "where-was-i"):
+    layout_changed = migrate_layout(d)
+    if not find(d, "here"):
         # 보통은 가운데 줄(work-body) 오른쪽. herdr 판이 달라 그 이름이 없으면 터미널 블록(main)이 든 줄 오른쪽.
         host = find(d, "work-body") or parent_of(d, "main")
         if not host:
@@ -433,7 +500,7 @@ def install():
             continue
         k[sec][key] = act
     atomic_json_dump(KEYS, k, indent=2)
-    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥W 가장 오래 기다린 칸으로")
+    print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⇧, Here 설정")
     if os.path.isdir(CLAUDE_DIR) or shutil.which("claude"):
         if install_hooks():
             print("Claude 훅(토큰 0):", CLAUDE_SETTINGS, "(백업: .bak-where-was-i, 새로 여는 세션부터 적용)")
@@ -442,6 +509,10 @@ def install():
     print("· 패널 검사:", "통과" if chk.returncode == 0 else "실패 — " + (chk.stdout + chk.stderr).strip()[-300:])
     achk = app("check", AGENTS_DST)
     print("· 목록 검사:", "통과" if achk.returncode == 0 else "실패 — " + (achk.stdout + achk.stderr).strip()[-300:])
+    for label, dst in (("사용량 검사", USAGE_DST), ("설정 판 검사", SETTINGS_DST)):
+        if os.path.isdir(dst):
+            r = app("check", dst)
+            print(f"· {label}:", "통과" if r.returncode == 0 else "실패 — " + (r.stdout + r.stderr).strip()[-300:])
     if agents_base_changed(AGENTS_BASE, HERDR_AGENTS_JS):
         print(BASE_CHANGED_MSG)
     hchk = subprocess.run([sys.executable, HOOK_SCRIPT, "--self-check"], capture_output=True, text=True, timeout=10)
@@ -525,10 +596,14 @@ def _run_update(repo, say):
     say(out or "git pull 끝")
 
     pmap_path = os.path.join(repo, "pmap.py")
-    changed = copy_mod(os.path.join(repo, "herdr-mod", "where-was-i"), MOD_DST, pmap_path)
-    changed += copy_mod(os.path.join(repo, "herdr-mod", "where-was-i-agents"), AGENTS_DST, pmap_path)
-    changed += copy_mod(os.path.join(repo, "herdr-mod", "cli-usage"), USAGE_DST, pmap_path)
+    shared = os.path.join(repo, "herdr-mod", "_shared")
+    changed = copy_mod(os.path.join(repo, "herdr-mod", "here"), MOD_DST, pmap_path, shared)
+    changed += copy_mod(os.path.join(repo, "herdr-mod", "here-agents"), AGENTS_DST, pmap_path, shared)
+    changed += copy_mod(os.path.join(repo, "herdr-mod", "here-usage"), USAGE_DST, pmap_path, shared)
+    if os.path.isdir(os.path.join(repo, "herdr-mod", "here-settings")):
+        changed += copy_mod(os.path.join(repo, "herdr-mod", "here-settings"), SETTINGS_DST, pmap_path, shared)
     say("바뀐 mod 파일: " + (", ".join(changed) if changed else "없음"))
+    trash_old_mods(say)
     if to_trash(BOARD_DST):
         say("예전 보드 폴더 휴지통으로: " + BOARD_DST)
 
@@ -537,16 +612,22 @@ def _run_update(repo, say):
     else:
         with open(LAYOUT, encoding="utf-8") as f:
             d = json.load(f)
+        moved = migrate_layout(d)
+        if not find(d, "here"):
+            host = find(d, "work-body") or parent_of(d, "main")
+            if host:
+                host.setdefault("children", []).append(dict(BLOCK))
+                moved = True
         res = use_merged_agents(d)
         usage_res = use_usage_status(d)
-        if res == "changed" or usage_res == "changed":
+        if moved or res == "changed" or usage_res == "changed":
             atomic_json_dump(LAYOUT, d, indent=1)
         if res == "no-host":
             say("Agents 목록 자리를 못 찾아 건너뜀")
         if usage_res == "no-host":
             say("상태줄 자리를 못 찾아 사용량 칸은 건너뜀")
     _add_missing_keys()
-    base_path = os.path.join(repo, "herdr-mod", "where-was-i-agents", "BASE.sha256")
+    base_path = os.path.join(repo, "herdr-mod", "here-agents", "BASE.sha256")
     if agents_base_changed(base_path, HERDR_AGENTS_JS):
         say(BASE_CHANGED_MSG)
     if not _has_our_hooks() and (os.path.isdir(CLAUDE_DIR) or shutil.which("claude")):
@@ -648,7 +729,7 @@ def uninstall():
     removed = uninstall_hooks()
     if removed:
         print(f"Claude 훅 걷음({removed}개, 우리 것만, 백업: .bak-where-was-i-uninstall)")
-    for p in (MOD_DST, AGENTS_DST, USAGE_DST, BOARD_DST, LAYOUT):
+    for p in (MOD_DST, AGENTS_DST, USAGE_DST, SETTINGS_DST, BOARD_DST, *OLD_DSTS, LAYOUT):
         t = to_trash(p)
         if t:
             print("휴지통으로:", p)

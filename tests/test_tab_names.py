@@ -1,4 +1,4 @@
-"""herdr-mod/where-was-i-agents/tabnames.js 와 main.js 탭 이름 연동 테스트."""
+"""herdr-mod/here-agents/tabnames.js 와 main.js 탭 이름 연동 테스트."""
 import json
 import shutil
 import subprocess
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-AGENTS_DIR = REPO / "herdr-mod" / "where-was-i-agents"
+AGENTS_DIR = REPO / "herdr-mod" / "here-agents"
 TABNAMES_JS = AGENTS_DIR / "tabnames.js"
 AGENTS_MAIN_JS = AGENTS_DIR / "main.js"
 

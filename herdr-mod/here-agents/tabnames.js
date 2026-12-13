@@ -1,4 +1,4 @@
-// where was i — 이름 없는 탭에 Claude 세션 상태 · 제목을 붙인다.
+// Here — 이름 없는 탭에 Claude 세션 상태 · 제목을 붙인다.
 // herdr · gpui-kit 을 쓰지 않는 순수 함수라 node 로 그대로 시험한다.
 
 const LABEL_BLOCKED = "? 허락 기다림 · ";

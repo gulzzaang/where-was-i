@@ -7,6 +7,8 @@ AI 중간 글과 설치 전 세션은 대화 기록 파일(JSONL)에서 이어 �
   python3 pmap.py list                     떠 있는 Claude 세션 목록(JSON)
   python3 pmap.py map --terminal t29       herdr 칸 번호로 세션 지도
   python3 pmap.py map --session <id>       세션 id 로 지도
+  python3 pmap.py flow --terminal t29 [--limit 30]   지시(프롬프트)마다 시간 · 토큰 · 도구 · 서브에이전트(최근 것 먼저)
+  python3 pmap.py board                    herdr 칸마다 한 줄(컨텍스트 % · 작업 폴더 · 브랜치 포함)
 """
 
 import glob
@@ -21,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ahead  # noqa: E402  남은 일을 뽑고 고르는 순수 함수
+import flow  # noqa: E402  지시별 흐름(flow) · 컨텍스트 %
 import history  # noqa: E402  세션을 넘어 지난 기록(되풀이 지적 · 일지 · 지난 세션 찾기)
 
 HOME = os.path.expanduser("~")
@@ -697,6 +700,362 @@ def relay_status(run, brief="지시서.md"):
     }
 
 
+# ── relay 단계 자세히(패널 카드의 relay 객체) ─────────────
+# 진행.md 한 줄씩: 단계 시작 · 끝 · 담당 모델, 리뷰가 되돌려 보낸 까닭, 테스트가 실제로 돌았는지(증거).
+_RL_LINE = re.compile(r"^-\s*(\d{2}:\d{2}:\d{2})\s+(.*)$")
+_RL_SECS = re.compile(r"(\d+)초")
+_RL_FINDING = re.compile(r"^\s*[-*]\s*\[(high|mid|low)\]\s*(.*)$", re.I)
+_RL_QA_FAIL = re.compile(r"^\s*[-*]\s*\[실패\]\s*(.*)$")
+_RL_COUNTS = re.compile(r"\{([^}]*)\}")
+
+
+def _rl_who(s):
+    """`agy gemini-4-neon-high` · `opencode-go/deepseek-v4.1-flash` · `모델 X` → (via, model)."""
+    s = re.sub(r"^모델\s+", "", str(s or "").split(" · ")[0].strip())
+    via = ""
+    m = re.match(r"^(agy|opencode|OpenCode)\s+(\S+)", s)
+    if m:
+        via, s = m.group(1).lower(), m.group(2)
+    elif "/" in s or s.startswith("opencode"):
+        via = "opencode"
+    return via, s.split("/")[-1]
+
+
+def _rl_counts(rest):
+    m = _RL_COUNTS.search(rest or "")
+    out = {}
+    if m:
+        for k, v in re.findall(r"'([^']+)'\s*:\s*(\d+)", m.group(1)):
+            out[k] = int(v)
+    return out
+
+
+def _rl_secs(a, b):
+    try:
+        ta = datetime.strptime(a, "%H:%M:%S")
+        tb = datetime.strptime(b, "%H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+    d = int((tb - ta).total_seconds())
+    return d + 86400 if d < 0 else d
+
+
+def _rl_test_ran(run, n):
+    """테스트-<n>.txt 가 있고 exit= 줄이 있나(relay 가 실제로 돌린 테스트)."""
+    try:
+        with open(os.path.join(run, f"테스트-{n}.txt"), encoding="utf-8", errors="replace") as f:
+            head = f.read(4000)
+        return bool(re.search(r"(?m)^exit=", head))
+    except OSError:
+        return False
+
+
+def _rl_review_reason(run, n):
+    """리뷰-<n>.md 에서 한 줄 — [high] 먼저, 없으면 [mid], 없으면 첫 지적. 위치는 파일 이름만."""
+    try:
+        with open(os.path.join(run, f"리뷰-{n}.md"), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    found = [m for m in (_RL_FINDING.match(x) for x in lines) if m]
+    if not found:
+        return ""
+    pick = next((m for sev in ("high", "mid") for m in found if m.group(1).lower() == sev), found[0])
+    body = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", pick.group(2).strip())  # [위치](file://…) → 위치
+    lm = re.match(r"^(\S+)\s+—\s+(.*)$", body)
+    if lm:
+        body = os.path.basename(lm.group(1).rstrip("/")) + " — " + lm.group(2)
+    return short(f"[{pick.group(1).lower()}] {body}", 140)
+
+
+def _rl_test_reason(run, n):
+    try:
+        with open(os.path.join(run, f"테스트-{n}.txt"), encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return f"테스트 {n} 실패"
+    for line in txt.splitlines():
+        if FAIL_OUT.search(line):
+            return short(f"테스트 {n} 실패 — {line.strip()}", 140)
+    return f"테스트 {n} 실패"
+
+
+def _rl_qa_reason(run, n):
+    try:
+        with open(os.path.join(run, f"화면-{n}.md"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = _RL_QA_FAIL.match(line)
+                if m:
+                    return short("[실패] " + m.group(1).strip(), 140)
+    except OSError:
+        pass
+    return f"화면 확인 {n} 실패"
+
+
+def _rl_shots(run, n):
+    d = os.path.join(run, f"화면-{n}-사진")
+    try:
+        return any(not x.startswith(".") for x in os.listdir(d))
+    except OSError:
+        return False
+
+
+def _rl_last_write(run):
+    """지시 폴더(와 logs/)에서 가장 최근에 바뀐 파일의 시각 — 모델이 기록을 흘려 쓰는 중이면 조용하지 않다."""
+    best = 0.0
+    for d in (run, os.path.join(run, "logs")):
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    try:
+                        if e.is_file():
+                            best = max(best, e.stat().st_mtime)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return best
+
+
+def relay_steps(run, brief="지시서.md", working=False, now=None):
+    """relay 지시 폴더 → {steps: [...], ended, verdict, quiet_mins?, step_mins?}.
+    step = {name, attempt, model, via, state: done|working|todo|returned, time, start, end, secs,
+            result?, tests?, evidence?: tested|reported, reason?}"""
+    run = os.path.expanduser(str(run or ""))
+    now = time.time() if now is None else now
+    lines = relay_lines(run)
+    steps, ended, verdict, header = [], False, "", ""
+    last_line_t = ""
+
+    def open_step(name, attempt, t, model="", via=""):
+        # 같은 단계를 다른 담당으로 다시 시작(사용량 바닥 · 실패 뒤 다음 담당)하면 그 단계를 이어 쓴다
+        for s in reversed(steps):
+            if s["name"] == name and s["attempt"] == attempt and not s.get("end"):
+                if model:
+                    s["model"], s["via"] = model, via
+                return s
+        s = {"name": name, "attempt": attempt, "model": model, "via": via, "state": "working",
+             "time": t[:5], "start": t, "end": "", "secs": None}
+        steps.append(s)
+        return s
+
+    def find_step(name, attempt):
+        return next((s for s in reversed(steps) if s["name"] == name and s["attempt"] == attempt), None)
+
+    def close_step(s, t, result="", secs=None, ok=None):
+        if not s:
+            return
+        s["end"] = t
+        if result:
+            s["result"] = result
+        s["secs"] = secs if secs is not None else _rl_secs(s["start"], t)
+        if ok is not None:
+            s["ok"] = ok
+
+    for line in lines:
+        m = _RL_LINE.match(line.strip())
+        if not m:
+            continue
+        t, rest = m.group(1), m.group(2).strip()
+        last_line_t = t
+        if re.match(r"^끝\s*—", rest):
+            ended, verdict = True, rest.split("—", 1)[1].strip()
+            continue
+        if rest.startswith("시작"):
+            header = rest
+            continue
+        if "다음 담당으로" in rest or "멈춘다" in rest:
+            continue  # 담당 바꿈 알림(단계 아님)
+        mm = re.match(r"^테스트 (0|\d+|먼저) (시작|통과|실패)(?:\((.*)\))?$", rest)
+        if mm:
+            n, what, who = mm.group(1), mm.group(2), mm.group(3)
+            if n == "먼저":
+                if what == "시작" and who:
+                    via, model = _rl_who(who)
+                    open_step("테스트 먼저", 1, t, model, via)
+                elif what == "시작":
+                    s = find_step("테스트 먼저", 1) or open_step("테스트 먼저", 1, t)
+                    s["end"] = ""  # 쓴 테스트를 돌리는 중
+                else:
+                    s = find_step("테스트 먼저", 1)
+                    if s:
+                        s["tests"] = what
+                        close_step(s, t, s.get("result") or "", None, s.get("ok"))
+                continue
+            name = "테스트 0" if n == "0" else "테스트"
+            att = 1 if n == "0" else int(n)
+            if what == "시작":
+                open_step(name, att, t)
+            else:
+                s = find_step(name, att)
+                close_step(s, t, what, None, what == "통과")
+                if s:
+                    s["tests"] = what
+            continue
+        mm = re.match(r"^테스트 먼저 끝\s*—\s*(\w+)", rest)
+        if mm:
+            s = find_step("테스트 먼저", 1)
+            if s:
+                sm = _RL_SECS.search(rest)
+                close_step(s, t, mm.group(1), int(sm.group(1)) if sm else None, mm.group(1) == "SUCCESS")
+            continue
+        if rest.startswith("테스트 먼저") and "건너뜀" in rest:
+            s = open_step("테스트 먼저", 1, t)
+            close_step(s, t, "건너뜀", 0)
+            continue
+        mm = re.match(r"^(구현|반영(\d+)) 을 OpenCode (\S+) 로 넘김", rest) or \
+            re.match(r"^agy (구현|반영(\d+)) 시작\(모델 ([^)]+)\)", rest)
+        if mm:
+            via = "opencode" if "OpenCode" in rest else "agy"
+            name, att = ("구현", 1) if mm.group(1) == "구현" else ("반영", int(mm.group(2)))
+            open_step(name, att, t, mm.group(3).split("/")[-1], via)
+            continue
+        mm = re.match(r"^(?:opencode|agy) (구현|반영(\d+)) 끝\s*—\s*(\w+)", rest)
+        if mm:
+            name, att = ("구현", 1) if mm.group(1) == "구현" else ("반영", int(mm.group(2)))
+            sm = _RL_SECS.search(rest)
+            close_step(find_step(name, att), t, mm.group(3), int(sm.group(1)) if sm else None,
+                       mm.group(3) == "SUCCESS")
+            continue
+        mm = re.match(r"^(리뷰|화면 확인) (\d+) 시작\((.*)\)$", rest)
+        if mm:
+            via, model = _rl_who(mm.group(3))
+            open_step(mm.group(1), int(mm.group(2)), t, model, via)
+            continue
+        mm = re.match(r"^(리뷰|화면 확인) (\d+) (끝|실패|건너뜀)\s*(?:—\s*(.*))?$", rest)
+        if mm:
+            kind, att, what, tail = mm.group(1), int(mm.group(2)), mm.group(3), (mm.group(4) or "")
+            s = find_step(kind, att) or open_step(kind, att, t)
+            if what == "끝":
+                res = re.sub(r"\s*\{[^}]*\}\s*$", "", tail).strip()
+                counts = _rl_counts(tail)
+                close_step(s, t, res, None)
+                if counts:
+                    s["counts"] = counts
+            else:
+                close_step(s, t, f"{kind} {what}" if what == "실패" else "건너뜀", None, False if what == "실패" else None)
+            continue
+        mm = re.match(r"^리뷰 (\d+)\s*—\s*(.*)$", rest)
+        if mm:  # 담당 모두 사용량 바닥 → Claude 리뷰로 넘김
+            s = find_step("리뷰", int(mm.group(1))) or open_step("리뷰", int(mm.group(1)), t)
+            close_step(s, t, "Claude 리뷰로 넘김" if "Claude" in mm.group(2) else short(mm.group(2), 40), None)
+            continue
+
+    if ended:  # 단계 끝 줄 없이 relay 가 끝났다(리뷰 뒤 변경 생김 등) — 끝 줄 시각 · 판정으로 닫는다
+        for s in steps:
+            if not s.get("end"):
+                close_step(s, last_line_t, s.get("result") or short(verdict, 60))
+
+    # 되돌림: 반영k 가 있으면 그 바퀴(k)의 리뷰 · 테스트 · 화면 확인 중 원인을 returned 로
+    fixes = {s["attempt"] for s in steps if s["name"] == "반영"}
+    for k in sorted(fixes):
+        causes = []
+        rv = find_step("리뷰", k)
+        if rv and (rv.get("counts", {}).get("high") or rv.get("counts", {}).get("mid")):
+            causes.append((rv, _rl_review_reason(run, k)))
+        ts_ = find_step("테스트", k)
+        if ts_ and ts_.get("tests") == "실패":
+            causes.append((ts_, _rl_test_reason(run, k)))
+        qa = find_step("화면 확인", k)
+        if qa and ("실패" in (qa.get("result") or "") and qa.get("result") != "화면 확인 실패"):
+            causes.append((qa, _rl_qa_reason(run, k)))
+        if not causes and rv:
+            causes.append((rv, _rl_review_reason(run, k)))
+        for s, why in causes:
+            s["returned"] = True
+            if why:
+                s["reason"] = why
+
+    # 증거: 테스트 단계는 출력 파일(exit=)이 있으면 tested. 구현 · 반영은 뒤따른 테스트가 돌았으면 tested.
+    for s in steps:
+        if not s.get("end"):
+            continue
+        if s["name"] == "테스트 0":
+            s["evidence"] = "tested" if _rl_test_ran(run, 0) else "reported"
+        elif s["name"] == "테스트":
+            s["evidence"] = "tested" if _rl_test_ran(run, s["attempt"]) else "reported"
+        elif s["name"] == "테스트 먼저":
+            s["evidence"] = "tested" if _rl_test_ran(run, "먼저") else "reported"
+        elif s["name"] == "구현":
+            s["evidence"] = "tested" if _rl_test_ran(run, 1) else "reported"
+        elif s["name"] == "반영":
+            s["evidence"] = "tested" if _rl_test_ran(run, s["attempt"] + 1) else "reported"
+        elif s["name"] == "화면 확인":
+            s["evidence"] = "tested" if _rl_shots(run, s["attempt"]) else "reported"
+        else:
+            s["evidence"] = "reported"
+
+    live = working and not ended
+    for s in steps:
+        if s.pop("returned", False):
+            s["state"] = "returned"
+        elif s.get("end") or not live:
+            s["state"] = "done"
+        else:
+            s["state"] = "working"
+        if not s.get("end") and not live:
+            s["result"] = s.get("result") or "끝나지 않음"  # 프로세스가 끝 줄 없이 사라졌다
+
+    out = {"steps": steps, "ended": ended, "verdict": verdict}
+    if live:
+        # 아직 안 한 단계 — 지금 단계 뒤 정해진 순서(반영은 리뷰 결과에 달려 있어 넣지 않는다)
+        has_tests = any(s["name"] in ("테스트 0", "테스트") for s in steps)
+        has_tester = "테스트 먼저 안 함" not in header and bool(header or steps)
+        has_review = "리뷰 안 함" not in header
+        has_ui = False
+        try:
+            with open(os.path.join(run, brief or "지시서.md"), encoding="utf-8", errors="replace") as f:
+                has_ui = bool(re.search(r"(?m)^##\s*화면 확인", f.read()))
+        except OSError:
+            pass
+        hm_ = re.search(r"테스트 먼저 (agy|opencode) (\S+)", header)
+        im_ = re.search(r"구현 (agy|opencode) (\S+)", header)
+        rm_ = re.search(r"리뷰 (agy|opencode) (\S+)", header)
+        loop = len(fixes) + 1
+        seq = []
+        if has_tests or not steps:
+            seq.append(("테스트 0", 1, None))
+        if has_tester:
+            seq.append(("테스트 먼저", 1, hm_))
+        seq.append(("구현", 1, im_))
+        tail = []
+        if has_tests:
+            tail.append(("테스트", loop, None))
+        if has_review:
+            tail.append(("리뷰", loop, rm_))
+        if has_ui:
+            tail.append(("화면 확인", loop, None))
+        cur = steps[-1] if steps else None
+        if cur is None:
+            todo = seq + tail
+        elif cur["name"] in ("테스트 0", "테스트 먼저"):
+            names = [x[0] for x in seq]
+            todo = (seq[names.index(cur["name"]) + 1:] if cur["name"] in names else seq[-1:]) + tail
+        elif cur["name"] in ("구현", "반영"):
+            todo = tail
+        else:
+            names = [x[0] for x in tail]
+            todo = tail[names.index(cur["name"]) + 1:] if cur["name"] in names else []
+        for name, att, who in todo:
+            item = {"name": name, "attempt": att, "model": "", "via": "", "state": "todo", "time": "",
+                    "start": "", "end": "", "secs": None}
+            if who:
+                item["via"], item["model"] = who.group(1), who.group(2).split("/")[-1]
+            steps.append(item)
+        last_w = _rl_last_write(run)
+        if last_w:
+            out["quiet_mins"] = int(max(0, now - last_w) // 60)
+        cur_w = next((s for s in steps if s["state"] == "working"), None)
+        try:
+            prog_m = os.path.getmtime(os.path.join(run, "진행.md"))
+        except OSError:
+            prog_m = 0
+        if cur_w and prog_m and last_line_t:
+            gap = _rl_secs(cur_w["start"], last_line_t) or 0
+            out["step_mins"] = int((max(0, now - prog_m) + gap) // 60)
+    return out
+
+
 CLI_LABELS = {"relay": "relay", "agy": "agy", "opencode": "OpenCode", "codex": "Codex"}
 CLI_HELPER_KINDS = {"relay": "Relay", "agy": "Antigravity", "opencode": "OpenCode", "codex": "Codex"}
 
@@ -849,8 +1208,14 @@ def cli_cards(clis, table=None):
         start_ts = _epoch_iso(c.get("start"))
         time_text = f'{_epoch_hm(c.get("start"))} ~ {"" if state == "working" else _epoch_hm(c.get("end"))}'
         watch = None
+        relay_obj = None
         if kind == "relay":
             st = relay_status(c.get("run") or "", c.get("brief") or "지시서.md")
+            if c.get("run"):
+                try:
+                    relay_obj = relay_steps(c.get("run"), c.get("brief") or "지시서.md", state == "working")
+                except Exception:  # 단계 자세히는 덤 — 깨져도 카드는 그린다
+                    relay_obj = None
             now_text = (st["now"] + " 중") if st["now"] else ""
             title = st["title"]
             cells = st["cells"]
@@ -890,6 +1255,8 @@ def cli_cards(clis, table=None):
                 "pid": c.get("pid"), "bg": bool(c.get("bg")), "watch": watch,
             },
         })
+        if relay_obj is not None:
+            out[-1]["relay"] = relay_obj
     return out
 
 
@@ -2997,7 +3364,13 @@ def _session_map(s, argv=None):
     agent = s.get("agent") or ""
     if agent == "codex" or str(s.get("session", "")).startswith("codex:") or "--codex-file" in argv:
         path = argv[argv.index("--codex-file") + 1] if "--codex-file" in argv else s["transcript"]
-        return _finalize_external_map(build_codex_map(path, SESSION_ALIVE and "--codex-file" not in argv), s)
+        m = _finalize_external_map(build_codex_map(path, SESSION_ALIVE and "--codex-file" not in argv), s)
+        if isinstance(m, dict) and "error" not in m:
+            try:
+                m.update(flow.codex_ctx(path))
+            except Exception:
+                pass
+        return m
     if agent == "antigravity" or str(s.get("session", "")).startswith("agy:") or "--antigravity-file" in argv:
         path = argv[argv.index("--antigravity-file") + 1] if "--antigravity-file" in argv else s["transcript"]
         cid = str(s.get("session", ""))[4:] if str(s.get("session", "")).startswith("agy:") else ""
@@ -3060,7 +3433,56 @@ def _session_map(s, argv=None):
                     m["status"] = "working"
 
     m.update(name=s.get("name") or "", named=s.get("named"), terminal=s.get("terminal"), cwd=s.get("cwd"))
+    ci = ctx_info(s)
+    for k in ("ctx", "ctx_tokens", "ctx_window", "branch"):
+        if k in ci:
+            m[k] = ci[k]
+    if ci.get("cwd") and ci["cwd"] != m.get("cwd"):
+        m["work_cwd"] = ci["cwd"]  # 세션이 지금 일하는 폴더(워크트리 등) — cwd 는 세션을 연 폴더
     return m
+
+
+def ctx_info(s):
+    """board · map 의 컨텍스트 % · 작업 폴더 · 브랜치. Claude 는 대화 기록 끝, Codex 는 token_count. 모르는 값은 뺀다."""
+    agent = s.get("agent") or "claude"
+    sid = str(s.get("session") or "")
+    tr = s.get("transcript")
+    got = {}
+    try:
+        if agent == "claude" and ":" not in sid:
+            got = flow.claude_ctx(tr, s.get("cwd"), HOME)
+        elif agent == "codex" or sid.startswith("codex:"):
+            got = flow.codex_ctx(tr)
+    except Exception:
+        got = {}
+    if not got.get("cwd") and s.get("cwd"):
+        got["cwd"] = s["cwd"]
+    return got
+
+
+def session_flow(s, argv=None):
+    """flow 명령: 지시(프롬프트)마다 한 덩어리, 최근 것 먼저. Claude Code 세션만."""
+    argv = argv or []
+    sid = str(s.get("session") or "")
+    agent = s.get("agent") or "claude"
+    if agent != "claude" or ":" in sid:
+        return {"error": "unsupported-agent", "session": sid, "agent": agent}
+    limit = 30
+    if "--limit" in argv:
+        try:
+            limit = max(1, int(argv[argv.index("--limit") + 1]))
+        except (IndexError, ValueError):
+            pass
+    tr = s.get("transcript")
+    if not tr or not os.path.exists(tr):
+        return {"error": "no-transcript", "session": sid}
+    os.makedirs(CACHE, exist_ok=True)
+    res = flow.build_flow(tr, cache_dir=CACHE, sid=sid, live=s.get("status") or "", alive="status" in s,
+                          limit=limit, home=HOME, cwd=s.get("cwd"))
+    if s.get("name"):
+        res["name"] = s["name"]
+    res["terminal"] = s.get("terminal")
+    return res
 
 
 def status_since(hst):
@@ -3099,6 +3521,8 @@ def board_rows(sessions):
                 }
         except Exception as e:  # 한 세션이 깨져도 보드는 나머지 칸을 그린다
             row["err"] = str(e)[:80]
+        # 컨텍스트 % · 작업 폴더 · 브랜치(폴더 툴팁) — 지도가 깨져도 따로 채운다
+        row.update(ctx_info(s))
         out[t] = row
     return out
 
@@ -3114,7 +3538,7 @@ def main(argv):
         return {"journal": history.cli_journal, "find": history.cli_find, "nags": history.cli_nags}[argv[1]](argv[2:])
     if len(argv) >= 2 and argv[1] == "board":
         return board()
-    if len(argv) < 2 or argv[1] not in ("list", "map"):
+    if len(argv) < 2 or argv[1] not in ("list", "map", "flow"):
         print(__doc__)
         return 2
     # 14일 넘게 안 쓴 읽기 · 훅 기록은 지운다(쌓이지 않게)
@@ -3163,6 +3587,9 @@ def main(argv):
                  "cwd": hst.get("cwd", "") if hst else "", "named": False, "hooked": bool(hst)}
     if not s or (not s.get("transcript") and not s.get("hooked")):
         print(json.dumps({"error": "no-session", "terminal": term, "session": sid}, ensure_ascii=False))
+        return 0
+    if argv[1] == "flow":
+        print(json.dumps(session_flow(s, argv), ensure_ascii=False))
         return 0
     print(json.dumps(session_map(s, argv), ensure_ascii=False))
     return 0

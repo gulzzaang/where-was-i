@@ -7,7 +7,7 @@ AI 중간 글과 설치 전 세션은 대화 기록 파일(JSONL)에서 이어 �
   python3 pmap.py list                     떠 있는 Claude 세션 목록(JSON)
   python3 pmap.py map --terminal t29       herdr 칸 번호로 세션 지도
   python3 pmap.py map --session <id>       세션 id 로 지도
-  python3 pmap.py flow --terminal t29 [--limit 30]   지시(프롬프트)마다 시간 · 토큰 · 도구 · 서브에이전트(최근 것 먼저)
+  python3 pmap.py flow --terminal t29 [--limit 30] [--events 400]   지시(프롬프트)마다 시간 · 토큰 · 도구 · 서브에이전트(최근 것 먼저)
   python3 pmap.py board                    herdr 칸마다 한 줄(컨텍스트 % · 작업 폴더 · 브랜치 포함)
 """
 
@@ -3482,6 +3482,12 @@ def session_flow(s, argv=None):
     if s.get("name"):
         res["name"] = s["name"]
     res["terminal"] = s.get("terminal")
+    if "--events" in argv and isinstance(res.get("events"), list):  # 사건 줄 개수(0 이면 뺀다)
+        try:
+            n = max(0, int(argv[argv.index("--events") + 1]))
+            res["events"] = res["events"][-n:] if n else []
+        except (IndexError, ValueError):
+            pass
     return res
 
 

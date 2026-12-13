@@ -336,6 +336,12 @@ class PmapWiringTests(unittest.TestCase):
         self.assertEqual(out["prompts"][0]["said"], "두 번째 지시")
         self.assertEqual(out["prompts"][0]["state"], "done")  # 떠 있지 않은 세션
         self.assertTrue((self.home / ".cache" / "where-was-i" / "s1.flow.json").exists())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmap.main(["pmap.py", "flow", "--session", "s1", "--events", "2"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual(len(out["events"]), 2)
+        self.assertEqual(out["events"][-1]["kind"], "tool")  # 마지막 사건 = 두 번째 지시의 Read
 
     def test_flow_command_rejects_other_agents(self):
         out = pmap.session_flow({"session": "codex:x", "agent": "codex", "transcript": str(self.tr)})

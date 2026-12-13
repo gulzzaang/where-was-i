@@ -544,6 +544,16 @@ class CopyModSvgTests(unittest.TestCase):
         self.assertFalse((dst / "rings" / "note.txt").exists())
         self.assertEqual(herdr_setup.copy_mod(str(src), str(dst), "/p/pmap.py"), [])
 
-    def test_usage_mod_ships_21_rings(self):
-        rings = REPO / "herdr-mod" / "here-usage" / "rings"
-        self.assertEqual(sorted(int(p.stem) for p in rings.glob("*.svg")), list(range(0, 101, 5)))
+    def test_usage_mod_installs_its_helpers_icons_and_no_tests(self):
+        # 사용량 줄 v2(usage-limits 포크)는 도우미 스크립트 · awk · sql · 아이콘을 하위 폴더째 쓴다. 시험 폴더는 빠진다.
+        tmp = Path(tempfile.mkdtemp(prefix="wwi-usage-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        dst = tmp / "here-usage"
+        herdr_setup.copy_mod(str(REPO / "herdr-mod" / "here-usage"), str(dst), "/p/pmap.py", herdr_setup.SHARED_DIR)
+        for rel in ("main.js", "features.js", "helpers/claude-usage.sh", "helpers/codex-limits.sh", "helpers/agy-usage.sh",
+                    "helpers/opencode-go.sh", "helpers/session.sh", "helpers/accounts.py", "helpers/codex-session.py",
+                    "helpers/awk/claude-session.awk", "helpers/opencode/go-key.sql", "icons/refresh.svg", "lib/pace.js"):
+            self.assertTrue((dst / rel).exists(), rel)
+        self.assertTrue(os.access(dst / "helpers" / "accounts.py", os.X_OK))
+        self.assertFalse((dst / "test").exists())
+        self.assertFalse((dst / "rings").exists())

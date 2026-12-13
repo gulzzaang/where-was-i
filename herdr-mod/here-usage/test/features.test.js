@@ -84,7 +84,7 @@ test("usage.alerts: the lowest line crossed, once; a lower line later fires agai
   assert.equal(dueThreshold(3, 5), null);
 });
 
-const p = { id: "codex-2", name: "Codex", account: "codex-2" };
+const p = { id: "codex-2", name: "Codex", account: "codex-2", configDir: "/Users/x/.codex-2" };
 const w = (percent, resetsAt = NOW + 2 * H, id = "codex:primary") => makeWindow({ id, short: "5h", long: "5시간", percent, resetsAt, durationSec: 5 * H });
 const ok = (...windows) => okReport("codex app-server", NOW, windows);
 

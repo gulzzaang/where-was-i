@@ -3,7 +3,7 @@ import "./stubs/hooks.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeCx, host, nodeOf, resetHost, settle } from "./stubs/host.mjs";
-import { read } from "./_util.js";
+import { claudeReply, read } from "./_util.js";
 
 process.env.TZ = "UTC";
 let clockMs = Date.UTC(2026, 11, 13, 12, 0, 0);
@@ -160,6 +160,18 @@ test("usage.multi_account: a trusted ~/.codex-2 is read with its folder and show
   await settle(off.cx);
   assert.equal(helperCalls("accounts.py").length, 0);
   assert.equal(helperCalls("codex-limits.sh").length, 1, "only the main Codex account");
+});
+
+test("usage.multi_account: a second Claude account that answers with the main account's numbers is hidden and never alerts", async () => {
+  const accounts = JSON.stringify({ claude: [{ dir: "/Users/x/.claude-2", name: "claude-2", trusted: true }], codex: [] });
+  const hot = claudeReply({ five_hour: { utilization: 85, resets_at: new Date(clockMs + 7200000).toISOString() } });
+  const { view, cx } = start({ over: { "accounts.py": () => ok(accounts), "claude-usage.sh": () => ok(hot) } });
+  await settle(cx);
+  assert.equal(helperCalls("claude-usage.sh").length, 2, "both folders asked");
+  assert.deepEqual(host.notes.filter((n) => n.title.startsWith("Claude")).map((n) => n.title), ["Claude 5시간 — 남은 양 20% 아래"]);
+  draw(view, cx);
+  assert.ok(host.ids.has("hu-claude"));
+  assert.equal(host.ids.has("hu-claude-2"), false);
 });
 
 test("usage.filter_open: only tools with an open pane are drawn on the bar", async () => {

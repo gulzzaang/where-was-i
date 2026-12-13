@@ -38,7 +38,8 @@ export function dueThreshold(remaining, told) {
 const LEVEL = { 50: "info", 20: "warning", 10: "warning", 5: "error" };
 
 function note(p, w, t, now) {
-  const who = [p.name, p.account].filter(Boolean).join(" ");
+  // 기본 계정은 이름만, 두 번째 계정부터 폴더 이름을 붙인다(Codex codex-2).
+  const who = p.configDir && p.account ? `${p.name} ${p.account}` : p.name;
   const when = w.resetsAt == null ? null : w.percent >= 100 ? `다시 ${clock(w.resetsAt, now)}` : `리셋까지 ${timeLeft(w.resetsAt - now)}`;
   return {
     title: `${who} ${fullLabel(w)} — 남은 양 ${t}% 아래`,

@@ -8,7 +8,7 @@ import { feature } from "./features.js";
 import { activeAccountId, marksActiveAccount, providersFor } from "./providers/index.js";
 import { KEY_PREFS, KEY_REFRESH, KEY_STATE, nowS, refreshCooling, states, viewActions } from "./actions.js";
 import { discoverAccounts, readTerminalSession, runProviderHelper } from "./io/helpers.js";
-import { PANEL, barModel, cardModel, chooseDensity, sessionNumbersWidth, wanted, windowsFor } from "./lib/view.js";
+import { PANEL, barModel, cardModel, chooseDensity, isDuplicateAccount, sessionNumbersWidth, wanted, windowsFor } from "./lib/view.js";
 import { effectivePrefs, inPanel } from "./lib/prefs.js";
 import { sessionOnBar, sessionView } from "./lib/session.js";
 import { NEVER_FETCHED, crashedState, fetchedState } from "./lib/fetch-state.js";
@@ -129,7 +129,7 @@ export default class HereUsage extends View {
   alert(p, report) {
     const opts = this.opts();
     if (!opts.alerts || report?.status !== "ok") return;
-    if (!this.providers.some((x) => x.id === p.id)) return;
+    if (!this.providers.some((x) => x.id === p.id) || isDuplicateAccount(p, states(), this.providers, opts)) return;
     const target = { provider: p, report: { ...report, windows: windowsFor(p, report.windows, opts) } };
     const { notes, store } = checkAlerts([target], this.alertStore.read(), nowS());
     this.alertStore.write(store);

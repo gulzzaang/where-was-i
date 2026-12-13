@@ -145,3 +145,18 @@ console.log(JSON.stringify({
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ZshBlockTest(unittest.TestCase):
+    def test_add_once_and_remove_only_ours(self):
+        tmp = Path(tempfile.mkdtemp(prefix="here-zsh-"))
+        rc = tmp / ".zshrc"
+        rc.write_text("export A=1\n", encoding="utf-8")
+        self.assertTrue(herdr_setup.ensure_zsh_block(str(rc)))
+        self.assertFalse(herdr_setup.ensure_zsh_block(str(rc)))
+        text = rc.read_text(encoding="utf-8")
+        self.assertEqual(text.count(herdr_setup.ZSH_BEGIN), 1)
+        self.assertIn("HC_TERMINAL_ID", text)
+        self.assertTrue(herdr_setup.remove_zsh_block(str(rc)))
+        self.assertEqual(rc.read_text(encoding="utf-8"), "export A=1\n")
+        self.assertFalse(herdr_setup.ensure_zsh_block(str(tmp / "none")))

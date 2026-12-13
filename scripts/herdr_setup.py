@@ -65,6 +65,52 @@ OLD_KEYS = [("layout:main-progress", "cmd-alt-w", "where-was-i-board.next"),  # 
 BASE_CHANGED_MSG = "herdr 기본 Agents 목록이 바뀌었음 — here-agents 를 다시 맞춰야 함"
 
 
+ZSHRC = os.path.join(HOME, ".zshrc")
+ZSH_BEGIN = "# >>> here: 쉘 탭 이름 >>>"
+ZSH_END = "# <<< here: 쉘 탭 이름 <<<"
+# 명령이 도는 동안 터미널 제목을 그 명령으로, 끝나면 폴더로 — Here 목록이 이 제목으로 쉘 탭 이름을 붙인다(tab.shell_cmd)
+ZSH_BLOCK = ZSH_BEGIN + """
+# Herdr 안에서만. 설정 판에서 「쉘 탭은 지금 명령으로」를 끄면 제목만 바뀌고 탭 이름은 그대로.
+if [ -n "$HC_TERMINAL_ID" ]; then
+  autoload -Uz add-zsh-hook
+  _here_title_cmd() { [ -t 1 ] && print -rn -- $'\\e]2;'"${1[1,60]}"$'\\a'; }
+  _here_title_dir() { [ -t 1 ] && print -rn -- $'\\e]2;'"${PWD/#$HOME/~}"$'\\a'; }
+  add-zsh-hook preexec _here_title_cmd
+  add-zsh-hook precmd _here_title_dir
+fi
+""" + ZSH_END + "\n"
+
+
+def ensure_zsh_block(path=ZSHRC):
+    """~/.zshrc 에 쉘 탭 이름 블록을 한 번만 넣는다. 넣었으면 True, 이미 있거나 파일이 없으면 False."""
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if ZSH_BEGIN in text:
+        return False
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(("\n" if text and not text.endswith("\n") else "") + "\n" + ZSH_BLOCK)
+    return True
+
+
+def remove_zsh_block(path=ZSHRC):
+    """우리 블록만 걷는다."""
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    a, b = text.find(ZSH_BEGIN), text.find(ZSH_END)
+    if a < 0 or b < 0:
+        return False
+    b += len(ZSH_END)
+    if text[b:b + 1] == "\n":
+        b += 1
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text[:a].rstrip("\n") + "\n" + text[b:])
+    return True
+
+
 def _drop_old_keys(k):
     """OLD_KEYS 중 값이 우리 것 그대로인 키를 지운다. 지웠으면 True."""
     dropped = False
@@ -501,6 +547,8 @@ def install():
         k[sec][key] = act
     atomic_json_dump(KEYS, k, indent=2)
     print("단축키: ⌘⇧I 패널 숨김 · 보임, ⌘⌥I 아예 켜기 · 끄기, ⌘⌥W 가장 오래 기다린 칸으로, ⌘⇧, Here 설정")
+    if ensure_zsh_block():
+        print("~/.zshrc 에 쉘 탭 이름 블록 넣음(새로 여는 쉘부터)")
     if os.path.isdir(CLAUDE_DIR) or shutil.which("claude"):
         if install_hooks():
             print("Claude 훅(토큰 0):", CLAUDE_SETTINGS, "(백업: .bak-where-was-i, 새로 여는 세션부터 적용)")
@@ -627,6 +675,8 @@ def _run_update(repo, say):
         if usage_res == "no-host":
             say("상태줄 자리를 못 찾아 사용량 칸은 건너뜀")
     _add_missing_keys()
+    if ensure_zsh_block():
+        say("~/.zshrc 에 쉘 탭 이름 블록 넣음")
     base_path = os.path.join(repo, "herdr-mod", "here-agents", "BASE.sha256")
     if agents_base_changed(base_path, HERDR_AGENTS_JS):
         say(BASE_CHANGED_MSG)
@@ -727,6 +777,8 @@ def uninstall():
         json.dump(k, open(KEYS, "w"), ensure_ascii=False, indent=2)
         print("단축키 걷음(우리가 넣은 것만)")
     removed = uninstall_hooks()
+    if remove_zsh_block():
+        print("~/.zshrc 의 쉘 탭 이름 블록 걷음")
     if removed:
         print(f"Claude 훅 걷음({removed}개, 우리 것만, 백업: .bak-where-was-i-uninstall)")
     for p in (MOD_DST, AGENTS_DST, USAGE_DST, SETTINGS_DST, BOARD_DST, *OLD_DSTS, LAYOUT):

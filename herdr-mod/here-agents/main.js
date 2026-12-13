@@ -5,7 +5,9 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, checking, home, nextCommand } from "herdr";
-import { planTabNames, nextOurs } from "./tabnames.js";
+import { planTabNames, nextOurs, resetAll, nameSource, shortName } from "./tabnames.js";
+import { feature } from "./features.js";
+import { recordKids, dimLevel, ctxLevel, splitByTab, projectOf, groupByProject, spaceMoves, tipText, byRecent, rankOf } from "./listing.js";
 
 // 설치 스크립트가 __WWI_PMAP__ 를 저장소의 pmap.py 경로로 바꿔 넣는다
 const WWI_PMAP_PATH = "__WWI_PMAP__";
@@ -70,6 +72,8 @@ function title(tab, l) {
   const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
   return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
+// 작업 중 아이콘 테두리에 쓰는 도구 색(앱 표의 color 는 글리프 색이라 흰색이 많아 브랜드 색을 따로 둔다)
+const BRAND = { claude: "#d97757", codex: "#7b8cff", agy: "#4285f4", antigravity: "#4285f4", opencode: "#a0a7b8", copilot: "#9a7bff", gemini: "#4285f4" };
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
@@ -122,15 +126,41 @@ export default class Agents extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "next") this.jumpWaiting();
+        if (c === "reset-tabs") this.resetTabs();
         cx.notify();
       }
     });
     this.loadInfo(cx);
     cx.timer.every(10000, (cx) => this.loadInfo(cx));
+    // 상태가 바뀌면 탭 이름을 바로(pmap 을 기다리지 않고 지금 상태 · 쉘 제목으로)
+    cx.timer.every(1500, () => this.instantTabs());
+  }
+
+  instantTabs() {
+    if (!feature(shared, "tab.instant") || !this.infoLoaded) return;
+    let sig = "";
+    try {
+      sig = agents().map((a) => `${a.address}:${a.status}`).join("|") + "#" + panes().filter((p) => p.terminal && !p.program?.agent).map((p) => `${p.tab}:${p.title}`).join("|");
+    } catch { return; }
+    if (sig === this.tabSig) return;
+    this.tabSig = sig;
+    this.syncTabNames();
+  }
+
+  resetTabs() {
+    try {
+      const tabs = spaces().flatMap((s) => s.tabs);
+      const ours = JSON.parse(localStorage.getItem("tabNames") || "{}");
+      const changes = resetAll(tabs, ours);
+      for (const c of changes) run("tab.rename", { id: c.id, name: c.name });
+      localStorage.setItem("tabNames", JSON.stringify(nextOurs(ours, tabs, changes)));
+    } catch {}
   }
 
   loadInfo(cx) {
-    if (this.infoBusy || Date.now() - this.lastRender > 45000 || window()?.visible === false) return;
+    // tab.instant 면 목록이 안 보여도 읽는다(탭 이름을 바로 바꾸려고). 창이 안 보이면 쉰다.
+    const instant = feature(shared, "tab.instant");
+    if (this.infoBusy || (!instant && Date.now() - this.lastRender > 45000) || window()?.visible === false) return;
     this.infoBusy = true;
     cx.spawn(async (cx) => {
       let read = true;
@@ -161,12 +191,49 @@ export default class Agents extends View {
     try {
       const tabs = spaces().flatMap((s) => s.tabs);
       const ours = JSON.parse(localStorage.getItem("tabNames") || "{}");
-      const changes = planTabNames(tabs, agents(), this.info, ours);
+      const f = (id) => feature(shared, id);
+      const ps = panes();
+      const opts = { status: f("tab.status"), ticket: f("tab.ticket"), shorten: f("tab.shorten"), max: f("tab.max"),
+        shellCmd: f("tab.shell_cmd"), alias: f("tab.shell_icons"), panes: ps };
+      const list = agents();
+      const changes = planTabNames(tabs, list, this.info, ours, opts);
       for (const c of changes) run("tab.rename", { id: c.id, name: c.name });
       localStorage.setItem("tabNames", JSON.stringify(nextOurs(ours, tabs, changes)));
+      if (f("tab.pane_label")) this.syncPaneLabels(list, ps);
     } catch {
       // 탭 이름은 못 붙여도 목록은 그린다
     }
+  }
+
+  // 한 탭을 칸으로 나눴을 때 에이전트 칸마다 이름표(pane.rename). 사람이 붙인 칸 이름은 건드리지 않는다.
+  syncPaneLabels(list, ps) {
+    let held = {};
+    try { held = JSON.parse(localStorage.getItem("paneNames") || "{}"); } catch { held = {}; }
+    const perTab = new Map();
+    for (const p of ps) if (p.terminal) perTab.set(p.tab, (perTab.get(p.tab) || 0) + 1);
+    const next = {};
+    for (const a of list) {
+      const p = ps.find((x) => x.terminal === a.address);
+      if (!p) continue;
+      const mine = !p.name || held[p.pane] === p.name;
+      if (!mine) continue;
+      const want = (perTab.get(p.tab) || 0) > 1 ? shortName(this.info?.[a.address]?.name || a.program?.name || "", 12) : "";
+      if (want) next[p.pane] = want;
+      if ((p.name || "") !== want && (want || held[p.pane])) run("pane.rename", { pane: p.pane, name: want });
+    }
+    localStorage.setItem("paneNames", JSON.stringify(next));
+  }
+
+  // 스페이스 실제 순서를 바쁜 순으로(설정에서 켰을 때만, 15초에 한 번까지)
+  orderSpaces(list) {
+    if (!feature(shared, "list.space_order") || Date.now() - (this.lastOrder || 0) < 15000) return;
+    const sps = spaces().filter((sp) => !sp.machine || sp.machine === spaces()[0]?.machine);
+    const rank = new Map();
+    for (const a of list) rank.set(a.space, Math.max(rank.get(a.space) ?? 0, rankOf(this.effStatus(a))));
+    const moves = spaceMoves(sps.map((sp) => sp.id), rank);
+    if (!moves.length) return;
+    this.lastOrder = Date.now();
+    for (const m of moves) run("space.move", { id: m.id, index: m.index });
   }
 
   jumpWaiting() {
@@ -203,57 +270,116 @@ export default class Agents extends View {
   }
 
   // 상태 묶음(기다리는 중 · 작업 중 · 완료 · 대기). 기다림 · 작업은 오래된 것이 위.
+  // 설정 판 스위치: 정렬(상태 묶음 · 최근순 · 저장소), 빈 묶음 숨김, 분할 칸 묶기, 서브에이전트 나무, 깜빡임, 흐림, 벤더 색, 컨텍스트 %, 툴팁.
   wwiRows(t, list, name, now) {
+    const f = (id) => feature(shared, id);
     const at = (a) => {
       const i = this.info?.[a.address];
       if (i?.bg && a.status !== "blocked") return i.bg.since;
       return this.changed[a.address]?.at ?? i?.since ?? now;
     };
+    const st = (a) => this.effStatus(a);
+    const split = f("list.group_split") ? splitByTab(list, st) : null;
+    const shown = split ? list.filter((a) => split.leads.has(a.address)) : list;
+    const termBy = new Map((this.terms || []).map((x) => [x.address, x]));
+    const paneBy = new Map((this.paneList || []).map((p) => [p.terminal, p]));
+    const tabBy = new Map(spaces().flatMap((sp) => sp.tabs).map((tab) => [tab.id, tab]));
+    const homeDir = home();
+    const ours = (() => { try { return JSON.parse(localStorage.getItem("tabNames") || "{}"); } catch { return {}; } })();
+    const where = (a) => {
+      const i = this.info?.[a.address] || {};
+      const p = paneBy.get(a.address) || {};
+      return { cwd: p.cwd || i.cwd || null, branch: p.branch || (i.branch && i.branch !== "HEAD" ? i.branch : null) };
+    };
+    const blink = (el) => (f("list.wait_blink") ? el.loop("opacity", { from: 0.35, to: 1, period: 1200 }) : el);
+    const badge = (s, small = false) => {
+      const c = t[s] ?? t.dim;
+      if (s === "working") return svg("mods/workspace-chrome/spinner.svg").size(small ? 10 : 12).flex_none().text_color(t.working).spin(900);
+      if (s === "blocked") return blink(div().size(small ? 12 : 14).flex_none().rounded(4).bg(c + "26").text_size(small ? 9 : 10.5).font_bold().text_color(c).flex().items_center().justify_center().child("!"));
+      return div().size(small ? 6 : 8).flex_none().rounded(4).bg(c);
+    };
+    const kidRows = (a, indent) => {
+      const kids = [];
+      if (f("list.claude_subagents")) for (const k of recordKids(termBy.get(a.address))) kids.push({ key: `rec-${a.address}-${k.id}`, label: k.name, status: k.status, go: () => run("pane.focus", { pane: a.pane }) });
+      for (const s of this.tree(this.terms || [], a.address)) {
+        const k = s.t;
+        kids.push({ key: `sub-${k.address}`, label: k.name || k.template || k.program?.name || k.address, status: kidStatus(k, this.listed),
+          go: () => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)) });
+      }
+      if (split) for (const b of split.under.get(a.address) || []) kids.push({ key: `split-${b.address}`, label: `칸 · ${name(b)}`, status: st(b), go: () => run("pane.focus", { pane: b.pane }) });
+      return kids.map((k, i) => h_flex().id(`wwi-kid-${k.key}`).pl(indent).pr(8).h(22).flex_none().gap(6).items_center().rounded(6)
+        .cursor_pointer().hover((el) => el.bg(t.hover))
+        .on_click(() => k.go())
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(i === kids.length - 1 ? "└" : "├"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(k.label))
+        .child(badge(k.status, true)));
+    };
+    const row = (a, extra) => {
+      const s = this.wwiSub(a);
+      const stt = st(a);
+      const ms = now - at(a);
+      const word = stt === "working" ? (ms < 60000 ? "방금 시작" : `${wwiAgo(ms)}째`) : wwiAgo(ms);
+      const urgent = WWI_GROUP[stt] === "wait" && ms > 10 * 60000;
+      let pic = icon(a.program, 15, t.foreground);
+      const brand = BRAND[a.program?.key] || a.program?.color;
+      if (pic && f("list.vendor_color") && stt === "working" && brand) {
+        pic = div().flex_none().p(1).rounded(5).border(1.5).border_color(brand).child(pic);
+      }
+      const info = this.info?.[a.address] || {};
+      const lv = f("list.ctx") ? ctxLevel(info.ctx) : null;
+      const dim = f("list.idle_dim") ? dimLevel(stt, ms, a.focused) : 1;
+      const w = where(a);
+      const tip = f("list.folder_tip") ? tipText({ cwd: w.cwd, branch: w.branch, ctx: info.ctx, ctxTokens: info.ctx_tokens, source: nameSource(tabBy.get(a.tab), ours), home: homeDir }) : "";
+      const el = v_flex().id(`wwi-${a.address}`).px(8).py(6).gap(2).flex_none().rounded(8)
+        .when(dim < 1, (x) => x.opacity(dim))
+        .when(a.focused, (x) => x.bg(t.selected))
+        .cursor_pointer().hover((x) => x.bg(t.hover))
+        .when(Boolean(tip), (x) => x.tooltip(tip))
+        .on_click(() => run("pane.focus", { pane: a.pane }))
+        .child(h_flex().gap(8).items_center()
+          .when(Boolean(pic), (x) => x.child(pic))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(name(a)))
+          .when(Boolean(extra), (x) => x.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.dim).child(extra)))
+          .when(Boolean(lv), (x) => x.child(div().flex_none().text_size(10.5).text_color(lv === "hot" ? t.blocked : (t.ansi3 || t.working)).child(`${info.ctx}%`)))
+          .child(div().flex_none().text_size(11).text_color(urgent ? t.blocked : t.dim).child(word))
+          .child(badge(stt)))
+        .when(Boolean(s), (x) => x.child(h_flex().pl(pic ? 23 : 0).gap(5).text_size(11.5).min_w(0)
+          .when(Boolean(s.k), (y) => y.child(div().flex_none().text_color(t.dim).opacity(0.8).child(s.k)))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(s.v))));
+      return [el, ...kidRows(a, pic ? 31 : 8)];
+    };
+    const head = (id, label, count, color) => {
+      const open = !this.folded.has(id);
+      return h_flex().id(`wwi-g-${id}`).px(8).pt(10).h(30).flex_none().gap(6).items_center()
+        .text_size(11.5).font_medium().cursor_pointer()
+        .on_click((_e, cx) => { open ? this.folded.add(id) : this.folded.delete(id); cx.notify(); })
+        .child(div().min_w(0).truncate().text_color(color || t.dim).child(label))
+        .child(div().text_color(t.dim).child(String(count)))
+        .child(div().flex_1())
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).text_color(t.dim));
+    };
+    const mode = f("list.sort");
+    if (mode === "recent") return byRecent(shown, at).flatMap((a) => row(a));
+    if (mode === "project") {
+      const key = (a) => { const w = where(a); return projectOf(w.cwd, w.branch, homeDir); };
+      return groupByProject(shown, key, st).flatMap((g) => {
+        const id = `wwi-p-${g.repo}`;
+        const hot = g.members.some((a) => st(a) === "blocked");
+        return [head(id, g.repo, g.members.length, hot ? t.blocked : null), ...(this.folded.has(id) ? [] : g.members.flatMap((a) => row(a, key(a).tree)))];
+      });
+    }
     // 기다리는 중 · 작업 중은 오래된 것이 위, 완료 · 대기는 최근 것이 위
-    const sorted = list.filter((a) => WWI_GROUP[this.effStatus(a)]).sort((x, y) => {
-      const gx = WWI_GROUP[this.effStatus(x)], gy = WWI_GROUP[this.effStatus(y)];
+    const sorted = shown.filter((a) => WWI_GROUP[st(a)]).sort((x, y) => {
+      const gx = WWI_GROUP[st(x)], gy = WWI_GROUP[st(y)];
       if (gx !== gy) return WWI_ORDER[gx] - WWI_ORDER[gy];
       return gx === "done" || gx === "idle" ? at(y) - at(x) : at(x) - at(y);
     });
-    const badge = (a) => {
-      const st = this.effStatus(a);
-      const c = t[st] ?? t.dim;
-      if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-      if (st === "blocked") return div().size(14).flex_none().rounded(4).bg(c + "26").text_size(10.5).font_bold().text_color(c).flex().items_center().justify_center().child("!");
-      return div().size(8).flex_none().rounded(4).bg(c);
-    };
-    const row = (a) => {
-      const s = this.wwiSub(a);
-      const st = this.effStatus(a);
-      const ms = now - at(a);
-      const word = st === "working" ? (ms < 60000 ? "방금 시작" : `${wwiAgo(ms)}째`) : wwiAgo(ms);
-      const urgent = WWI_GROUP[st] === "wait" && ms > 10 * 60000;
-      const pic = icon(a.program, 15, t.foreground);
-      return v_flex().id(`wwi-${a.address}`).px(8).py(6).gap(2).flex_none().rounded(8)
-        .when(a.focused, (el) => el.bg(t.selected))
-        .cursor_pointer().hover((el) => el.bg(t.hover))
-        .on_click(() => run("pane.focus", { pane: a.pane }))
-        .child(h_flex().gap(8).items_center()
-          .when(Boolean(pic), (el) => el.child(pic))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(name(a)))
-          .child(div().flex_none().text_size(11).text_color(urgent ? t.blocked : t.dim).child(word))
-          .child(badge(a)))
-        .when(Boolean(s), (el) => el.child(h_flex().pl(pic ? 23 : 0).gap(5).text_size(11.5).min_w(0)
-          .when(Boolean(s.k), (x) => x.child(div().flex_none().text_color(t.dim).child(s.k)))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(s.v))));
-    };
+    const hide = f("list.hide_empty");
     return WWI_GROUPS.flatMap((g) => {
-      const m = sorted.filter((a) => WWI_GROUP[this.effStatus(a)] === g.id);
+      const m = sorted.filter((a) => WWI_GROUP[st(a)] === g.id);
+      if (hide && !m.length) return [];
       const id = `wwi-${g.id}`;
-      const open = !this.folded.has(id);
-      const head = h_flex().id(`wwi-g-${g.id}`).px(8).pt(10).h(30).flex_none().gap(6).items_center()
-        .text_size(11.5).font_medium().cursor_pointer()
-        .on_click((_e, cx) => { open ? this.folded.add(id) : this.folded.delete(id); cx.notify(); })
-        .child(div().text_color(g.id === "wait" && m.length ? t.blocked : t.dim).child(g.label))
-        .child(div().text_color(t.dim).child(String(m.length)))
-        .child(div().flex_1())
-        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).text_color(t.dim));
-      return [head, ...(open ? m.map(row) : [])];
+      return [head(id, g.label, m.length, g.id === "wait" && m.length ? t.blocked : null), ...(this.folded.has(id) ? [] : m.flatMap((a) => row(a)))];
     });
   }
 
@@ -418,6 +544,7 @@ export default class Agents extends View {
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
+    this.terms = all;
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -476,7 +603,8 @@ export default class Agents extends View {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
+    this.paneList = panes();
+    const leads = leadPanes(this.paneList);
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
@@ -612,6 +740,7 @@ export default class Agents extends View {
       const l = stripTabStatus(label(a));
       return /^\d+$/.test(l) || !l ? this.info?.[a.address]?.name || a.program?.name || l : l;
     };
+    if (!collapsed) this.orderSpaces(list);
     const rows = collapsed
       ? list.flatMap(withKids)
       : [...this.otherSpaceWaits(t, list), ...this.wwiRows(t, list.filter((a) => a.space === hereSpace), wwiName, now)];

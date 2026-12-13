@@ -3,7 +3,11 @@
 // 생김새는 Hide 의 미션 지도를 참고했다: 위 막대 · 요약 · 이어진 카드(끝 초록 체크, 일하는 중 파란 테두리와 도는 표시).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, focused, theme, home, checking, agents, nextCommand, layout, run, spaces } from "herdr";
+import { exec, focused, theme, home, checking, agents, nextCommand, layout, run, spaces, shared } from "herdr";
+import { feature } from "./features.js";
+
+// 설정 판(here-settings) 스위치
+const F = (id) => feature(shared, id);
 
 // 설치(scripts/herdr_setup.py install)가 아래 자리에 이 저장소의 pmap.py 경로를 적어 넣는다
 const SCRIPT_PATH = "__WWI_PMAP__";
@@ -71,6 +75,9 @@ export default class WhereWasI extends View {
     this.open = {};
     this.showAhead = false;  // 「앞으로 N」 칩을 눌러 남은 일 목록을 보는 중
     this.showNags = false;   // 아래 줄 「되풀이 지적」을 눌러 세션을 넘은 바로잡은 말을 보는 중
+    this.showFlow = false;   // 「흐름」 칩: 요청마다 걸린 시간 · 토큰 · 도구 · 서브에이전트, 되감기
+    this.flow = null;
+    this.flowSel = 0;        // 되감기 위치(0 = 가장 최근 요청)
     this.nags = null;
     this.busy = false;
     this.convOpen = {};    // 카드마다 「대화」 펼침
@@ -81,6 +88,7 @@ export default class WhereWasI extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "toggle") this.convOpen = {};
+        if (c === "flow" && F("panel.flow")) { this.showFlow = !this.showFlow; this.flowSel = 0; if (this.showFlow) this.loadFlow(cx); }
         if (c === "nags") { this.showNags = !this.showNags; if (this.showNags) this.loadNags(cx); }
         if (c === "ahead") {
           const has = !!(this.data && this.data.ahead && this.data.ahead.left > 0);
@@ -102,6 +110,7 @@ export default class WhereWasI extends View {
       const helperBusy = (this.data?.now ?? []).some((n) => n.name !== "세션이 직접");
       const idle = this.data && this.data.status !== "working" && !helperBusy;
       if (!idle || this.tick % 4 === 0) this.refresh(cx);
+      if (this.showFlow && (!idle || this.tick % 4 === 0)) this.loadFlow(cx);
     });
   }
 
@@ -118,7 +127,7 @@ export default class WhereWasI extends View {
         if (raw === this.lastRaw && t === this.lastTerm) { this.busy = false; return; }
         this.lastRaw = raw;
         const d = JSON.parse(r.stdout || "{}");
-        if (!this.pick && t !== this.lastTerm) { this.phase = null; this.open = {}; this.showAhead = false; }
+        if (!this.pick && t !== this.lastTerm) { this.phase = null; this.open = {}; this.showAhead = false; if (this.showFlow) { this.flow = null; this.flowSel = 0; this.loadFlow(cx); } }
         if (!this.pick) this.lastTerm = t;
         this.data = d; this.err = d.error ? d.error : "";
       } catch (e) {
@@ -137,6 +146,92 @@ export default class WhereWasI extends View {
       } catch (e) { this.nags = { groups: [], error: String(e) }; }
       cx.notify();
     });
+  }
+
+  loadFlow(cx) {
+    if (this.flowBusy || panelHidden()) return;
+    const t = focused()?.terminal ?? null;
+    const who = this.pick ? ["--session", this.pick] : (t ? ["--terminal", t] : null);
+    if (!who) return;
+    this.flowBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("python3", [SCRIPT(), "flow", ...who, "--limit", "30", "--events", "300"], { timeout: 60000 });
+        this.flow = JSON.parse(r.stdout || "{}");
+      } catch (e) { this.flow = { error: String(e) }; }
+      this.flowBusy = false;
+      cx.notify();
+    });
+  }
+
+  // 흐름 보기 — 요청마다 한 칸(걸린 시간 · 출력 토큰 · 고친 파일 · 도구 횟수 · 서브에이전트), 고른 요청은 그때 한 일 순서대로.
+  // 위 ◀ ▶ 로 요청을 하나씩 되감는다(0 = 지금).
+  flowView(t) {
+    const c = palette(t);
+    const f = this.flow;
+    if (!f) return div().text_size(12).text_color(t.dim).child("흐름을 읽는 중…");
+    if (f.error) return div().text_size(12).text_color(t.dim).child(f.error === "unsupported-agent" ? "흐름 보기는 Claude Code 세션만 됩니다." : `흐름을 못 읽음 · ${f.error}`);
+    const ps = f.prompts || [];
+    if (!ps.length) return div().text_size(12).text_color(t.dim).child("아직 요청이 없어요.");
+    const sel = Math.min(this.flowSel, ps.length - 1);
+    const dur = (x) => (x == null ? "" : x < 60 ? `${x}초` : x < 3600 ? `${Math.round(x / 60)}분` : `${Math.floor(x / 3600)}시간 ${Math.round((x % 3600) / 60)}분`);
+    const tok = (n) => (!n ? "" : n >= 1000 ? `↓${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `↓${n}`);
+    const meta = (p) => [p.state === "working" ? "작업 중" : "끝", dur(p.duration_s), tok(p.out_tokens), p.files?.n ? `파일 ${p.files.n}` : "", p.commands ? `명령 ${p.commands}` : ""].filter(Boolean).join(" · ");
+    const step = (d) => (_e, cx) => { this.flowSel = Math.max(0, Math.min(ps.length - 1, sel + d)); cx.notify(); };
+    const btn = (id, label, on, d) => div().id(id).px(7).py(1).rounded(5).text_size(11.5)
+      .text_color(on ? t.foreground : t.dim).when(on, (x) => x.cursor_pointer().hover((h) => h.bg(t.raised)).on_click(step(d))).child(label);
+    // 되감기 막대: 오래된 것이 왼쪽, 지금이 오른쪽
+    const pos = ps.length > 1 ? (ps.length - 1 - sel) / (ps.length - 1) : 1;
+    const scrub = h_flex().items_center().gap(6).children([
+      btn("fl-old", "◀", sel < ps.length - 1, 1),
+      div().flex_1().h(6).rounded(3).bg(t.raised).relative().children([
+        div().absolute().left(0).top(0).h(6).rounded(3).bg(c.work).opacity(0.35).w(`${Math.round(pos * 100)}%`),
+      ]),
+      btn("fl-new", "▶", sel > 0, -1),
+      div().id("fl-now").px(6).py(1).rounded(5).text_size(11).text_color(sel ? c.work : t.dim)
+        .when(sel > 0, (x) => x.cursor_pointer().hover((h) => h.bg(t.raised)).on_click((_e, cx) => { this.flowSel = 0; cx.notify(); }))
+        .child(sel ? `#${ps[sel].idx} ${ps[sel].at} → 지금` : "지금"),
+    ]);
+    const chips = (tools) => Object.entries(tools || {}).sort((a, b) => b[1].n - a[1].n).slice(0, 6).map(([name, v]) =>
+      div().px(6).py(1).rounded(5).bg(t.raised).text_size(10.5).text_color(v.err ? t.blocked : t.muted).child(`${name} ×${v.n}${v.err ? ` · 실패 ${v.err}` : ""}`));
+    const item = (p, i) => {
+      const on = i === sel;
+      const working = p.state === "working";
+      const head = h_flex().items_center().gap(7).children([
+        working ? svg(ICON("spinner")).size(10).flex_none().text_color(c.work) : div().size(8).flex_none().rounded_full().when(on, (x) => x.bg(c.work)).when(!on, (x) => x.border(1).border_color(t.dim)),
+        div().flex_none().text_size(10.5).text_color(t.dim).child(`#${p.idx} ${p.at}`),
+        div().flex_1().min_w(0).truncate().text_size(10.5).text_color(working ? c.work : t.dim).child(meta(p)),
+      ]);
+      const said = div().pl(15).text_size(12).text_color(on ? t.foreground : t.muted).when(!on, (x) => x.truncate()).child(p.said || "");
+      const rows = [head, said];
+      if (on) {
+        const cs = chips(p.tools);
+        if (cs.length) rows.push(h_flex().pl(15).flex_wrap().gap(4).children(cs));
+        (p.subagents || []).forEach((a, j, arr) => rows.push(h_flex().pl(15).items_center().gap(6).children([
+          div().flex_none().text_size(11).text_color(t.dim).child(j === arr.length - 1 ? "└" : "├"),
+          div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(a.name || a.type || "서브에이전트"),
+          div().flex_none().text_size(10.5).text_color(t.dim).child([a.type, dur(a.duration_s), tok(a.out_tokens)].filter(Boolean).join(" · ")),
+          a.state === "working" ? svg(ICON("spinner")).size(10).flex_none().text_color(c.work) : svg(ICON("circle-check")).size(10).flex_none().text_color(c.done),
+        ])));
+        (p.queued || []).forEach((q) => rows.push(div().pl(15).text_size(11).text_color(t.muted).child(`기다리던 말 ${q.at || ""} · ${String(q.text || "").slice(0, 80)}`)));
+        const evs = (f.events || []).filter((e) => e.idx === p.idx && e.kind !== "prompt").slice(-10);
+        if (evs.length) rows.push(v_flex().pl(15).gap(1).children(evs.map((e) => h_flex().gap(6).children([
+          div().flex_none().w(52).text_size(10).text_color(t.dim).child(String(e.ts || "").slice(11, 19) ? new Date(e.ts).toTimeString().slice(0, 8) : ""),
+          div().flex_1().min_w(0).truncate().text_size(10.5).text_color(e.err ? t.blocked : t.muted).child(`${e.kind === "subagent_start" ? "▸ " : e.kind === "subagent_end" ? "◂ " : e.kind === "reply" ? "↩ " : ""}${e.label || ""}`),
+        ]))));
+        if (p.reply) rows.push(div().pl(15).text_size(11).text_color(t.muted).child(`${working ? "마지막 말" : "끝에 한 말"} · ${p.reply}`));
+      }
+      return v_flex().id(`fl-${p.idx}`).gap(3).px(8).py(6).rounded(7).when(on, (x) => x.bg(t.background))
+        .cursor_pointer().hover((x) => x.bg(t.raised))
+        .on_click((_e, cx) => { this.flowSel = i; cx.notify(); })
+        .children(rows);
+    };
+    const top = h_flex().items_center().gap(8).children([
+      div().text_size(13.5).font_semibold().child("흐름"),
+      div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+        .child([`요청 ${f.total_prompts ?? ps.length}개`, f.permission_mode ? `권한 ${f.permission_mode}` : "", typeof f.ctx === "number" ? `컨텍스트 ${f.ctx}%` : ""].filter(Boolean).join(" · ")),
+    ]);
+    return v_flex().gap(8).children([top, scrub, v_flex().gap(2).children(ps.map(item))]);
   }
 
   nagsList(t) {
@@ -192,6 +287,17 @@ export default class WhereWasI extends View {
   segs(list, t, h = 4) {
     const c = palette(t);
     if (!list || !list.length) return div();
+    // 카드 간단히: 칸이 많으면 무늬처럼 보여서 가는 막대 하나(끝난 만큼 초록, 하는 중 한 칸 파랑)
+    if (F("panel.compact") && list.length > 8) {
+      const st = (s) => (Array.isArray(s) ? s[1] : s);
+      const done = list.filter((s) => st(s) === "done").length;
+      const work = list.some((s) => st(s) === "working") ? 1 : 0;
+      const pct = (n) => `${Math.round((n / list.length) * 100)}%`;
+      return div().w_full().h(h).rounded(h).bg(c.todo).relative().children([
+        div().absolute().left(0).top(0).h(h).rounded(h).bg(c.done).w(pct(done)),
+        work ? div().absolute().top(0).h(h).rounded(h).bg(c.work).left(pct(done)).w(pct(1)) : div(),
+      ]);
+    }
     return h_flex().w_full().gap(3).children(list.map((s, i) => {
       const st = Array.isArray(s) ? s[1] : s;
       let el = div().id(`sg${i}`).flex_1().h(h).rounded(h).bg(st === "done" ? c.done : st === "working" ? c.work : c.todo);
@@ -206,6 +312,7 @@ export default class WhereWasI extends View {
     return h_flex().w_full().gap(3).children(cells.map((s, i) => {
       const st = s[1];
       let bar = div().h(h).rounded(h).bg(st === "done" ? c.done : st === "working" ? c.work : c.todo);
+      if (F("panel.compact")) return div().id(`sb${i}`).flex_1().min_w(0).py(2).tooltip(s[0] + (s[2] ? ` · ${s[2]}` : "")).child(bar);
       return v_flex().id(`sb${i}`).flex_1().min_w(0).gap(2).children([
         bar,
         div().truncate().text_size(9).text_color(st === "working" ? c.work : st === "done" ? t.muted : t.dim)
@@ -256,6 +363,7 @@ export default class WhereWasI extends View {
       h_flex().items_center().gap(8).children([
         pill,
         div().text_size(11).text_color(t.dim).child(`${d.days}일째 · 서브에이전트 ${d.helpers}번`),
+        typeof d.ctx === "number" ? div().text_size(11).text_color(d.ctx >= 80 ? t.blocked : d.ctx >= 50 ? (t.ansi3 || t.working) : t.dim).child(`컨텍스트 ${d.ctx}%`) : div(),
         div().flex_1(),
         h_flex().id("pick").items_center().gap(3).px(6).py(1).rounded(6).hover((s) => s.bg(t.raised))
           .on_click((_e, cx) => { this.picking = !this.picking; if (this.picking) this.loadSessions(cx); cx.notify(); })
@@ -264,6 +372,12 @@ export default class WhereWasI extends View {
       ]),
       div().text_size(15).font_semibold().text_color(t.foreground).truncate().child(tabName(d.terminal) || d.name || "(이름 없는 세션)"),
     ];
+    const folder = d.work_cwd || d.cwd;
+    if (F("panel.folder") && folder) {
+      const hm = home();
+      const shown = hm && folder.startsWith(hm) ? "~" + folder.slice(hm.length) : folder;
+      rows.push(div().text_size(11).text_color(t.dim).truncate().child(`${shown || "~"}${d.branch ? " · " + d.branch : ""}`));
+    }
     if (p) rows.push(h_flex().items_center().gap(10).children([
       div().flex_1().child(this.segs(segs, t, 5)),
       div().text_size(11).text_color(t.muted).child(`${p.done} / ${p.total} 끝`),
@@ -314,10 +428,10 @@ export default class WhereWasI extends View {
     const c = palette(t);
     const a = d.ahead && d.ahead.left > 0 ? d.ahead : null;
     const chips = d.phases.map((p, i) => {
-        const on = i === idx && !(this.showAhead && a);
+        const on = i === idx && !(this.showAhead && a) && !this.showFlow;
         return h_flex().id(`ph-${i}`).items_center().gap(5).px(8).py(3).rounded(12).border(1)
           .border_color(on ? c.work : t.border).when(on, (s) => s.bg(t.raised)).hover((s) => s.bg(t.raised))
-          .on_click((_e, cx) => { this.phase = i; this.open = {}; this.showAhead = false; cx.notify(); })
+          .on_click((_e, cx) => { this.phase = i; this.open = {}; this.showAhead = false; this.showFlow = false; cx.notify(); })
           .children([
             this.mark(p.state === "working" ? "working" : "done", t, 10),
             div().text_size(11).text_color(on ? t.foreground : t.muted).child(`${p.date} ${p.name.length > 12 ? p.name.slice(0, 11) + "…" : p.name}`),
@@ -325,8 +439,12 @@ export default class WhereWasI extends View {
       });
     if (a) chips.push(h_flex().id("ph-ahead").items_center().gap(5).px(8).py(3).rounded(12).border(1).border_color(c.work)
       .when(this.showAhead, (s) => s.bg(t.raised)).hover((s) => s.bg(t.raised))
-      .on_click((_e, cx) => { this.showAhead = !this.showAhead; this.open = {}; cx.notify(); })
+      .on_click((_e, cx) => { this.showAhead = !this.showAhead; this.showFlow = false; this.open = {}; cx.notify(); })
       .child(div().text_size(11).font_semibold().text_color(c.work).child(`앞으로 ${a.left}`)));
+    if (F("panel.flow") && d.transcript) chips.push(h_flex().id("ph-flow").items_center().gap(5).px(8).py(3).rounded(12).border(1)
+      .border_color(this.showFlow ? c.work : t.border).when(this.showFlow, (s) => s.bg(t.raised)).hover((s) => s.bg(t.raised))
+      .on_click((_e, cx) => { this.showFlow = !this.showFlow; this.flowSel = 0; this.showAhead = false; if (this.showFlow) this.loadFlow(cx); cx.notify(); })
+      .child(div().text_size(11).font_semibold().text_color(this.showFlow ? c.work : t.muted).child("흐름")));
     return v_flex().gap(6).children([
       d.phases.length ? this.label("지나온 길", t) : div(),
       h_flex().flex_wrap().gap(4).children(chips),
@@ -415,10 +533,49 @@ export default class WhereWasI extends View {
   }
 
   watchLink(k, id, t) {
-    return div().id(`watch-${id}`).flex_none().px(6).rounded(5).text_size(11).text_color(palette(t).work).cursor_pointer()
-      .hover((s) => s.bg(t.raised))
+    const compact = F("panel.compact");
+    return div().id(`watch-${id}`).flex_none().px(6).rounded(5).text_size(compact ? 10.5 : 11).text_color(compact ? t.dim : palette(t).work).cursor_pointer()
+      .hover((s) => s.bg(t.raised).text_color(t.foreground))
+      .when(compact, (s) => s.tooltip("이 일을 하는 칸을 탭으로 엽니다"))
       .on_click((_e, cx) => { cx.stop_propagation(); this.openWatch(k); })
-      .child("탭으로 보기");
+      .child(compact ? "탭 ↗" : "탭으로 보기");
+  }
+
+  // relay 단계 — 시도마다 한 줄. 돌려보낸 단계는 이유 한 줄, 끝난 단계는 테스트를 실제로 돌렸는지(◆) 보고만인지(◇),
+  // 일하는 단계는 5분 넘게 아무것도 안 쓰면 「N분째 조용함」. 「테스트 먼저」의 실패는 정상이라 빨갛게 칠하지 않는다.
+  relayList(r, t) {
+    const c = palette(t);
+    const warn = t.ansi3 || t.working;
+    const rows = (r.steps || []).map((st, i) => {
+      const name = `${st.name}${st.attempt > 1 ? ` ${st.attempt}차` : ""}`;
+      const model = String(st.model || "").replace(/-(high|low|medium|flash)$/, "");
+      let mark;
+      if (st.state === "done") mark = svg(ICON("circle-check")).size(11).flex_none().text_color(c.done);
+      else if (st.state === "returned") mark = div().size(11).flex_none().text_size(11).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("✗");
+      else if (st.state === "working") mark = svg(ICON("spinner")).size(11).flex_none().text_color(c.work);
+      else mark = div().size(9).flex_none().rounded_full().border(1).border_dashed().border_color(t.dim);
+      let right;
+      if (st.state === "done") right = st.evidence === "tested"
+        ? div().text_size(10.5).text_color(c.done).child("◆ 테스트 실행됨")
+        : st.evidence === "reported" ? div().text_size(10.5).text_color(t.dim).child("◇ 보고만") : div().text_size(10.5).text_color(t.dim).child(st.time || "");
+      else if (st.state === "returned") right = div().text_size(10.5).text_color(t.blocked).child("돌려보냄");
+      else if (st.state === "working") right = (r.quiet_mins ?? 0) >= 5
+        ? div().text_size(10.5).text_color(warn).child(`${r.quiet_mins}분째 조용함`)
+        : div().text_size(10.5).text_color(c.work).child(r.step_mins ? `작업 중 · ${r.step_mins}분` : "작업 중");
+      else right = div().text_size(10.5).text_color(t.dim).child("대기");
+      const line = h_flex().id(`rl-${i}`).items_center().gap(7).children([
+        mark,
+        div().flex_none().text_size(12).text_color(st.state === "todo" ? t.dim : t.foreground).when(st.state === "working", (x) => x.font_semibold()).child(name),
+        div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(model),
+        right,
+      ]);
+      if (st.state === "returned" && st.reason) {
+        return v_flex().gap(1).children([line, div().pl(18).truncate().text_size(10.5).text_color(t.muted).tooltip(st.reason).child(`「${st.reason}」`)]);
+      }
+      return line;
+    });
+    if (r.ended && r.verdict) rows.push(div().pt(2).text_size(11).text_color(t.muted).child(`끝 · ${r.verdict}`));
+    return v_flex().gap(4).children(rows);
   }
 
   // Hide 의 노드처럼: 끝 = 초록 체크 + 한 줄, 일하는 중 = 파란 테두리 + 모델 줄 + 지금 + 막대
@@ -436,7 +593,12 @@ export default class WhereWasI extends View {
       div().text_size(10).text_color(t.dim).child(k.time),
     ]);
     const parts = [top];
-    if (working) {
+    const relay = k.relay && F("panel.relay") ? k.relay : null;
+    if (relay) {
+      parts.push(div().h(1).bg(t.border).my(2));
+      parts.push(this.relayList(relay, t));
+      if (this.canWatch(k)) parts.push(h_flex().pl(14).child(this.watchLink(k, id, t)));
+    } else if (working) {
       parts.push(h_flex().items_center().gap(5).pl(20).children([
         h0.kind === "세션" ? svg(ICON("terminal")).size(11).text_color(t.muted) : image(agentIcon(h0.kind)).size(11),
         div().flex_1().text_size(11).text_color(t.muted).child(h0.kind === "세션" ? "세션이 직접" : isExternalKind(h0.kind) ? (h0.model ? `${h0.kind} · ${h0.model}` : h0.kind) : `${h0.model || "Claude"} · ${h0.kind || ""}${k.helpers.length > 1 ? ` 외 ${k.helpers.length - 1}` : ""}`),
@@ -548,17 +710,19 @@ export default class WhereWasI extends View {
     const p = d.phases[idx];
     const parts = [];
     const aheadOn = d.ahead && d.ahead.left > 0;
-    if (d.phases.length || aheadOn) parts.push(this.road(d, t, idx));
+    if (d.phases.length || aheadOn || (F("panel.flow") && d.transcript)) parts.push(this.road(d, t, idx));
     if (this.showNags) {
       parts.length = 0;
       parts.push(this.nagsList(t));
+    } else if (this.showFlow && F("panel.flow")) {
+      parts.push(this.flowView(t));
     } else if (this.showAhead && aheadOn) {
       parts.push(this.aheadList(d.ahead, t));
     } else if (p) {
       parts.push(v_flex().gap(3).children([
-        h_flex().items_center().gap(8).children([
-          div().text_size(16).font_semibold().child(p.name),
-          div().text_size(11).text_color(t.dim).child(p.date),
+        h_flex().items_start().gap(8).children([
+          div().flex_1().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(p.name),
+          div().flex_none().pt(1).text_size(11).text_color(t.dim).child(p.date),
         ]),
         p.goal ? div().text_size(12).text_color(t.muted).child(p.goal) : div(),
       ]));

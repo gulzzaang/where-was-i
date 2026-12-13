@@ -1,6 +1,8 @@
-# where was i
+# Here
 
-Claude Code · Codex · Antigravity(`agy`) · OpenCode · Copilot CLI 세션이 **무엇을 지시받아 어떻게, 어디까지 일했는지**를 herdr 오른쪽 패널에 보여 주는 개인 도구다. 각 도구의 로컬 기록(과 Claude Code 훅)만 읽고 적으며 AI를 부르지 않는다(토큰 0).
+(예전 이름 where was i — 2026-12-13 Here 로 바꿈. 저장소 주소 · 설치 자리 `~/.where-was-i` · 기록 폴더 `~/.cache/where-was-i` 는 그대로 둔다.)
+
+Claude Code · Codex · Antigravity(`agy`) · OpenCode · Copilot CLI 세션이 **무엇을 지시받아 어떻게, 어디까지 일했는지**를 herdr 오른쪽 패널에 보여 주는 개인 도구다. 왼쪽 Agents 목록 · 탭 이름 · 아래 사용량 줄 · 설정 판까지 한 묶음이다. 각 도구의 로컬 기록(과 Claude Code 훅)만 읽고 적으며 AI를 부르지 않는다(토큰 0).
 
 프로토타입이다.
 
@@ -15,7 +17,7 @@ git clone https://github.com/gulzzaang/where-was-i.git ~/.where-was-i
 python3 ~/.where-was-i/scripts/herdr_setup.py install
 ```
 
-그다음 herdr 에서 **⌘⌥I** 를 누르면 오른쪽에 패널이 나온다. AI 에게 「버디 팀 메모리에 있는 where was i 도구를 설치해줘」라고 해도 된다.
+그다음 herdr 에서 **⌘⌥I** 를 누르면 오른쪽에 패널이 나온다. AI 에게 「Here(where was i) 도구를 설치해줘」라고 해도 된다.
 
 | 할 일 | 명령 |
 |---|---|
@@ -24,7 +26,7 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 | 자동 업데이트 | `python3 ~/.where-was-i/scripts/herdr_setup.py auto-update on` · `off` · `status` (맥마다 켠다, 기본 꺼짐) |
 | 지우기 | `python3 ~/.where-was-i/scripts/herdr_setup.py uninstall` (저장소 폴더 `~/.where-was-i` 도 지우려면 그다음 휴지통으로) |
 
-설치하면 생기는 것: 저장소 `~/.where-was-i`, herdr 패널 `~/.config/herdr-app/mods/where-was-i` · 합친 Agents 목록 `~/.config/herdr-app/mods/where-was-i-agents`, 레이아웃 `~/.config/herdr-app/layouts/main-progress.json`(사이드바의 Agents 목록을 합친 목록으로), 단축키 4개(`~/.config/herdr-app/keys.json`, 바꾸기 전 `.bak-where-was-i` 백업), Claude Code 훅(`~/.claude/settings.json`, 바꾸기 전 `.bak-where-was-i` 백업, 버디 등 기존 훅은 건드리지 않음), 읽기 · 훅 기록 `~/.cache/where-was-i`.
+설치하면 생기는 것: 저장소 `~/.where-was-i`, herdr mod 네 개 — 패널 `mods/here` · Agents 목록 `mods/here-agents` · 사용량 줄 `mods/here-usage` · 설정 판 `mods/here-settings`(모두 `~/.config/herdr-app/` 아래, 기능 등록부 `features.js` 가 폴더마다 같이 들어감), `~/.zshrc` 의 쉘 탭 이름 블록(지우기가 걷음), 레이아웃 `~/.config/herdr-app/layouts/main-progress.json`(사이드바의 Agents 목록을 합친 목록으로), 단축키 5개(Cmd+Shift+I · Cmd+Opt+I · Cmd+Opt+W · Cmd+Shift+, — `~/.config/herdr-app/keys.json`, 바꾸기 전 `.bak-where-was-i` 백업), Claude Code 훅(`~/.claude/settings.json`, 바꾸기 전 `.bak-where-was-i` 백업, 버디 등 기존 훅은 건드리지 않음), 읽기 · 훅 기록 `~/.cache/where-was-i`.
 
 **알아 둘 것**
 - 이 맥 안의 기록 파일만 읽고 적는다. AI 를 부르지 않고(토큰 0), 바깥으로 보내는 것도 없다.
@@ -34,7 +36,21 @@ python3 ~/.where-was-i/scripts/herdr_setup.py install
 - 남은 일(「다음」 줄 · 「앞으로」 칩)은 세션의 할 일 목록 · 계획서 파일(경로에 `plans/` · `plan-` · `계획` 이 든 md) · Claude Code 계획 모드 계획에서 읽는다. Codex 는 `update_plan` 도구가 있는 판에서만 그 계획을 읽는다(2026-11 의 gpt-5.6 Codex 처럼 `exec` 도구만 있는 판에는 없다). 셋 다 없으면 안 보이고, where was i 가 에이전트에게 계획을 시키지는 않는다.
 - Claude Code 할 일 도구를 켜면 남은 일이 더 잘 보인다(구독 사용량 약 2% 증가, 새로 여는 세션부터): `~/.claude/settings.json` 의 `"env"` 에 `"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"`. 설치가 대신 켜지는 않는다.
 - herdr 기본 Agents 가 바뀌면 install · update 가 알려 준다.
-- Herdr 0.1.21 이후 기본 레이아웃에서는 CLI 사용량 줄이 오른쪽 작업 칸 맨 아래에 붙는다.
+- Herdr 0.1.21 이후 기본 레이아웃에서는 사용량 줄이 오른쪽 작업 칸 맨 아래에 붙는다.
+- 예전 이름(where-was-i · where-was-i-agents · cli-usage)으로 깔린 맥은 install · update 가 mod 폴더 · 레이아웃 · 단축키를 새 이름으로 옮기고 예전 폴더는 휴지통으로 보낸다.
+
+## 설정 판(Cmd+Shift+,)과 기능 켜고 끄기
+
+기능마다 스위치가 있다. 기능 목록은 `herdr-mod/_shared/features.js` 한 곳(기능 id · 묶음 · 기본값)이고, 값은 Herdr 공유 값 `here.features` 에 남는다(바꾸면 그 자리에서 반영, mod 를 다시 불러오지 않음). 새 기능을 만들면 여기에 한 줄 넣고 mod 에서 `feature(shared, "id")` 로 읽는다.
+
+| 묶음 | 기능 |
+|---|---|
+| 사용량 | 쓴/남은 % · 갱신 30초/1분/5분 · 리셋 시각 · 다 쓰는 시점 예상 · 50/20/10/5% 알림 · 오래된 값 흐리게 · 계정 여러 개(`~/.claude-*` · `~/.codex-*`) · 마우스 올리면 자세히 · 세션 컨텍스트 · 캐시 · 비용 · 30일 창 · 열린 칸 도구만 |
+| 왼쪽 목록 | 빈 묶음 숨김 · 정렬(상태 묶음 · 최근순 · 저장소 · 워크트리) · Claude 서브에이전트 나무 · 기다림 깜빡임 · 쉰 시간 흐림 · 작업 중 도구 색 · 컨텍스트 % · 분할 칸 묶기 · 스페이스 순서 바쁜 순 · 폴더 · 탭 이름 출처 툴팁 |
+| 탭 이름 | 상태 머리 · 바로 갱신 · 브랜치 티켓 키 · 글자 폭으로 줄이기 · 칸 이름표 · 쉘 탭은 지금 명령(zshrc 블록) · 명령 별칭 · 길이 |
+| 오른쪽 패널 | 지금 폴더 · relay 단계(돌려보낸 이유 · 테스트 실행 여부 · 조용함) · 흐름 보기(요청별 시간 · 토큰 · 도구 · 서브에이전트, 되감기) · 카드 간단히 |
+
+설정 판의 「업데이트 · 파일」에서 Here 업데이트, Mods 관리(mod-hub, 따로 깔면) 열기, settings.json · keys.json · 레이아웃 파일 열기, 모든 기능 기본값으로를 한다. 가져다 쓴 코드의 출처 · 라이선스는 `THIRD_PARTY.md`.
 
 ## 쓰는 법
 

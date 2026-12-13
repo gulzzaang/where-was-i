@@ -1,17 +1,21 @@
-# 가져다 쓴 코드
+# 가져다 쓴 코드 (Third-party notices)
 
-## better-config (herdr-mods)
+Here 저장소에 들어 있는, 다른 저장소에서 가져오거나 옮겨 쓴 코드 · 방법과 그 라이선스. 원문 라이선스는 해당 mod 폴더의 `LICENSES/` 에 그대로 둔다. 갈래는 쓰는 자리별.
+
+## herdr-mod/here-settings — 설정 판
+
+### better-config (herdr-mods)
 
 - 어디: `herdr-mod/here-settings/main.js` 의 켜기/끄기 스위치(`toggle`)와 세그먼트 컨트롤(`segments`) — 모양과 구조를 better-config 의 같은 이름 함수에서 가져와 고쳤다(초점 · 꺼짐 테두리 · 클릭 전파 막기).
 - 원본: https://github.com/munza/herdr-mods/tree/main/better-config (`mods/better-config/main.js`)
 - 저작권: Copyright 2026 Tawsif Aqib
 - 라이선스: Apache License 2.0 — 전문은 `herdr-mod/here-settings/LICENSES/Apache-2.0.txt`
 
-# Third-party notices
+## pmap.py · flow.py — 패널 자료(컨텍스트 % · relay 단계 · 흐름)
 
-Here 는 아래 프로젝트의 코드 · 방법을 참고하거나 옮겨 썼다. 모두 MIT 라이선스다.
+아래는 방법을 참고했다(그대로 옮긴 코드는 없음). 모두 MIT.
 
-## herdr-over9k (MIT, Copyright (c) 2026 the Over9k authors)
+### herdr-over9k (MIT, Copyright (c) 2026 the Over9k authors)
 
 - `over9k-prompts/claude-info.py` — 컨텍스트 창 크기 판단(`window()`: 모델 id 의 `[1m]`, 이미 200k 를 넘게 썼으면 1M)과
   마지막 응답 usage(input + cache_creation + cache_read)로 컨텍스트 % 를 내는 방법, 대화 기록 끝(tail)만 읽는 방법.
@@ -20,20 +24,16 @@ Here 는 아래 프로젝트의 코드 · 방법을 참고하거나 옮겨 썼�
   첨부(origin.kind == human)를 일하는 중 끼어든 말로 읽는 방법, 사람이 친 지시를 고르는 기준.
   → `flow.py` 의 `parse_main` · `parse_subagent`
 
-## herdr-agent-flow (MIT, Copyright (c) 2026 MarcozVD)
+### herdr-agent-flow (MIT, Copyright (c) 2026 MarcozVD)
 
 - `mods/agent-flow/scan.cjs` — `<세션>/subagents/*.meta.json` 의 `toolUseId` · `finished` 로 서브에이전트를 잇고,
   기록 파일 시각으로 조용한 시간을 재는 방법.
   → `flow.py` 의 `_subagent_files` · 서브에이전트 `quiet_mins`, `pmap.py` 의 `relay_steps` 의 `quiet_mins`
 
-## agenttrail (MIT, Copyright (c) 2026 Kelly Sun)
+### agenttrail (MIT, Copyright (c) 2026 Kelly Sun)
 
 - `bin/lib/claude.mjs` — `tool_result.is_error` 로 도구 성공 · 실패를 세는 방법.
   → `flow.py` 의 도구별 `err` 수
-
-# 외부에서 가져온 코드
-
-Here 저장소에 들어 있는, 다른 저장소에서 가져오거나 옮겨 쓴 코드와 그 라이선스. 원문 라이선스는 해당 mod 폴더의 `LICENSES/` 에 그대로 둔다.
 
 ## herdr-mod/here-usage — 사용량 줄 v2
 
@@ -59,3 +59,7 @@ Here 저장소에 들어 있는, 다른 저장소에서 가져오거나 옮겨 �
 - 저장소: https://github.com/herunan/herdr-over9k · 가져온 커밋 `2fde4a4`
 - 라이선스: MIT, Copyright (c) 2026 the Over9k authors — `herdr-mod/here-usage/LICENSES/herdr-over9k-MIT.txt`
 - 가져온 것: `over9k-usage/mods/over9k-usage/api-cost.py` 의 Claude 가격표(PRICES · FAMILY)와 계산식(캐시 쓰기 5분 1.25배 · 1시간 2배)을 JavaScript 로 옮겨 `herdr-mod/here-usage/lib/cost.js` 에 썼다(세션 추정 비용).
+
+## herdr-mod/here-agents — 왼쪽 목록
+
+방법만 참고(옮긴 코드 없음): agents-plus(jbped, MIT — Herdr `records` 로 Claude 서브에이전트 읽기), paddock(choam2426, Apache-2.0 — 네이티브 opacity 반복으로 깜빡임), spaces-tree(kimmojae, Apache-2.0 — 스페이스 순서 맞추기 · 저장소 묶음), herdr-auto-title(kryptamine, MIT — 브랜치 티켓 키 · 글자 폭으로 줄이기).

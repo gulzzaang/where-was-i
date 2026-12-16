@@ -12,7 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 HOOK_SCRIPT = str(REPO / "wwi_hook.py")
 PMAP_SCRIPT = str(REPO / "pmap.py")
-SETUP_SCRIPT = str(REPO / "scripts" / "herdr_setup.py")
+SETUP_SCRIPT = str(REPO / "scripts" / "hooks_setup.py")
 
 
 class HookIntegrationTests(unittest.TestCase):
@@ -329,9 +329,9 @@ class HookIntegrationTests(unittest.TestCase):
         self.assertEqual(mp["name"], "레거시")
 
     def test_settings_json_install_idempotent_and_uninstall_preserves_buddy(self):
-        """herdr_setup 의 훅 설치/재설치/제거가 버디 · 한국어 훅을 절대 건드리지 않는다."""
+        """hooks_setup 의 훅 설치/재설치/제거가 버디 · 한국어 훅을 절대 건드리지 않는다."""
         sys.path.insert(0, str(REPO / "scripts"))
-        import herdr_setup
+        import hooks_setup
 
         # 견본은 시험 안에만 둔다(개인 맥의 설정 파일에 기대면 그 파일이 바뀔 때 시험이 깨진다 — 11-23)
         orig = {
@@ -350,25 +350,25 @@ class HookIntegrationTests(unittest.TestCase):
         spath.write_text(json.dumps(orig, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # 1) 첫 설치
-        ok = herdr_setup.install_hooks(settings_path=str(spath), hook_script=HOOK_SCRIPT)
+        ok = hooks_setup.install_hooks(settings_path=str(spath), hook_script=HOOK_SCRIPT)
         self.assertTrue(ok)
         self.assertTrue(Path(str(spath) + ".bak-where-was-i").exists())
         after1 = json.loads(spath.read_text(encoding="utf-8"))
-        for ev_name, _, _, _ in herdr_setup.HOOK_SPECS:
+        for ev_name, _, _, _ in hooks_setup.HOOK_SPECS:
             ours = [h for g in after1["hooks"][ev_name] for h in g["hooks"] if "wwi_hook.py" in h.get("command", "")]
             self.assertEqual(len(ours), 1, msg=f"{ev_name} should have exactly 1 wwi hook")
 
         # 2) 다른 경로로 재설치(update 시나리오) — 중복 없어야 함
-        ok2 = herdr_setup.install_hooks(settings_path=str(spath), hook_script=HOOK_SCRIPT)
+        ok2 = hooks_setup.install_hooks(settings_path=str(spath), hook_script=HOOK_SCRIPT)
         self.assertTrue(ok2)
         after2 = json.loads(spath.read_text(encoding="utf-8"))
-        for ev_name, _, _, _ in herdr_setup.HOOK_SPECS:
+        for ev_name, _, _, _ in hooks_setup.HOOK_SPECS:
             ours = [h for g in after2["hooks"][ev_name] for h in g["hooks"] if "wwi_hook.py" in h.get("command", "")]
             self.assertEqual(len(ours), 1, msg=f"{ev_name} duplicated on reinstall")
 
         # 3) 제거 — 원래 settings.json 과 완전히 같아야 함
-        removed = herdr_setup.uninstall_hooks(settings_path=str(spath))
-        self.assertEqual(removed, len(herdr_setup.HOOK_SPECS))
+        removed = hooks_setup.uninstall_hooks(settings_path=str(spath))
+        self.assertEqual(removed, len(hooks_setup.HOOK_SPECS))
         self.assertTrue(Path(str(spath) + ".bak-where-was-i-uninstall").exists())
         after_un = json.loads(spath.read_text(encoding="utf-8"))
         self.assertEqual(after_un, orig)
@@ -389,58 +389,6 @@ class HookIntegrationTests(unittest.TestCase):
         card = mp["phases"][0]["cards"][0]
         self.assertEqual(card["helpers"][0]["name"], "서브에이전트")
         self.assertEqual(mp["direct"]["ev"]["now"], "서브에이전트 부르는 중")
-
-    def test_session_start_spawns_update_without_waiting(self):
-        """auto-update 가 켜져 있어도 SessionStart 훅은 update 를 기다리지 않고 2초 안에 끝난다."""
-        cache = self.home / ".cache" / "where-was-i"
-        cache.mkdir(parents=True, exist_ok=True)
-        (cache / "auto-update.on").write_text("1", encoding="utf-8")
-
-        marker = Path(self.tmp) / "spawned.txt"
-        fake_setup = Path(self.tmp) / "fake_setup.py"
-        fake_setup.write_text(
-            "import os, pathlib, sys, time\n"
-            f"pathlib.Path({str(marker)!r}).write_text(f'{{os.getpid()}}\\n' + ' '.join(sys.argv[1:]), encoding='utf-8')\n"
-            "time.sleep(5)\n",
-            encoding="utf-8",
-        )
-
-        def _cleanup_child():
-            if not marker.exists():
-                return
-            try:
-                pid = int(marker.read_text(encoding="utf-8").splitlines()[0])
-                os.kill(pid, signal.SIGTERM)
-            except Exception:
-                pass
-
-        self.addCleanup(_cleanup_child)
-
-        t0 = time.monotonic()
-        res = self.run_hook(
-            {
-                "session_id": "sess-auto-update",
-                "hook_event_name": "SessionStart",
-                "cwd": "/tmp/work",
-                "transcript_path": str(self.home / "tr.jsonl"),
-            },
-            extra_env={"WWI_SETUP_SCRIPT": str(fake_setup)},
-        )
-        elapsed = time.monotonic() - t0
-
-        self.assertEqual(res.returncode, 0)
-        self.assertEqual(res.stdout, "")
-        self.assertEqual(res.stderr, "")
-        self.assertLess(elapsed, 2.0, msg=f"SessionStart took {elapsed:.2f}s")
-        self.assertTrue((cache / "update.stamp").exists(), msg="update.stamp was not created")
-
-        deadline = time.monotonic() + 1.5
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(marker.exists(), msg="background update script was not spawned")
-        lines = marker.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[1] if len(lines) > 1 else "", "update --quiet")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,7 +16,7 @@ SCRIPTS_DIR = str(REPO / "scripts")
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
-import herdr_setup  # noqa: E402
+import hooks_setup  # noqa: E402
 
 START_MARKER = "-- where-was-i:start (scripts/rex_setup.py 가 관리)"
 END_MARKER = "-- where-was-i:end"
@@ -45,20 +45,20 @@ class RexSetupTests(unittest.TestCase):
         stack.enter_context(patch.object(rs, "REX_DIR", self.rex_dir if isinstance(rs.REX_DIR, Path) else str(self.rex_dir)))
         stack.enter_context(patch.object(rs, "INIT", self.init_path if isinstance(rs.INIT, Path) else str(self.init_path)))
         stack.enter_context(patch.object(rs, "LUA", self.lua_path if isinstance(rs.LUA, Path) else str(self.lua_path)))
-        stack.enter_context(patch.object(herdr_setup, "HOME", str(self.home)))
-        stack.enter_context(patch.object(herdr_setup, "CLAUDE_DIR", str(self.claude_dir)))
-        stack.enter_context(patch.object(herdr_setup, "CLAUDE_SETTINGS", str(self.claude_settings)))
+        stack.enter_context(patch.object(hooks_setup, "HOME", str(self.home)))
+        stack.enter_context(patch.object(hooks_setup, "CLAUDE_DIR", str(self.claude_dir)))
+        stack.enter_context(patch.object(hooks_setup, "CLAUDE_SETTINGS", str(self.claude_settings)))
         for attr, val in (("HOME", self.home), ("CLAUDE_DIR", self.claude_dir), ("CLAUDE_SETTINGS", self.claude_settings)):
             if hasattr(rs, attr):
                 cur = getattr(rs, attr)
                 stack.enter_context(patch.object(rs, attr, val if isinstance(cur, Path) else str(val)))
 
         if mock_install_hooks is not None:
-            stack.enter_context(patch.object(herdr_setup, "install_hooks", mock_install_hooks))
+            stack.enter_context(patch.object(hooks_setup, "install_hooks", mock_install_hooks))
             if hasattr(rs, "install_hooks"):
                 stack.enter_context(patch.object(rs, "install_hooks", mock_install_hooks))
         if mock_uninstall_hooks is not None:
-            stack.enter_context(patch.object(herdr_setup, "uninstall_hooks", mock_uninstall_hooks))
+            stack.enter_context(patch.object(hooks_setup, "uninstall_hooks", mock_uninstall_hooks))
             if hasattr(rs, "uninstall_hooks"):
                 stack.enter_context(patch.object(rs, "uninstall_hooks", mock_uninstall_hooks))
         if mock_reload:
@@ -156,7 +156,7 @@ class RexSetupTests(unittest.TestCase):
 
         # 훅은 지우지 않고 안내만 한다
         fake_uninstall_hooks.assert_not_called()
-        self.assertIn("herdr_setup.py uninstall", buf.getvalue())
+        self.assertIn("hooks_setup.py uninstall", buf.getvalue())
 
     def test_install_succeeds_when_rex_not_in_path(self):
         fake_install_hooks = MagicMock(return_value=True)

@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import herdr_setup  # noqa: E402
+import hooks_setup  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 REX_DIR = os.path.expanduser("~/.config/rex")
@@ -27,7 +27,7 @@ PANEL = os.path.join(REPO, "rex", "wwi_rex.py")
 START_MARKER = "-- where-was-i:start (scripts/rex_setup.py 가 관리)"
 END_MARKER = "-- where-was-i:end"
 INSTALL_DONE_MSG = "⌘⇧I 로 오른쪽 패널 열기 · 닫기 (명령 팔레트: where was i) — 처음 설치했으면 Rex 앱을 ⌘Q 로 끄고 다시 켜야 키가 먹는다"
-HOOK_MARKER = getattr(herdr_setup, "HOOK_MARKER", "wwi_hook.py")
+HOOK_MARKER = getattr(hooks_setup, "HOOK_MARKER", "wwi_hook.py")
 
 LUA_TEMPLATE = """-- where was i — Rex 오른쪽 패널 (scripts/rex_setup.py 가 쓴 파일, 고치지 말 것)
 local WWI_LABEL = "where was i"
@@ -97,7 +97,7 @@ def _write(path, text):
 
 
 def hooks_present():
-    settings_path = herdr_setup.CLAUDE_SETTINGS
+    settings_path = hooks_setup.CLAUDE_SETTINGS
     try:
         import json
         with open(settings_path, encoding="utf-8") as f:
@@ -141,7 +141,7 @@ def install():
         _write(init, text + _init_block())
 
     if not hooks_present():
-        herdr_setup.install_hooks()
+        hooks_setup.install_hooks()
 
     _reload()
     print("✓ " + INSTALL_DONE_MSG)
@@ -159,14 +159,14 @@ def uninstall():
     if START_MARKER in text or END_MARKER in text:
         _write(init, _strip_block(text))
 
-    moved = herdr_setup.to_trash(str(LUA))
+    moved = hooks_setup.to_trash(str(LUA))
     if moved:
         print("· Lua 파일을 휴지통으로 옮김:", moved)
     else:
         print("· Lua 파일이 없어 건너뜀:", LUA)
 
     _reload()
-    print("✓ Rex 패널을 걷었음 · 훅은 herdr_setup.py uninstall 이 걷는다")
+    print("✓ Rex 패널을 걷었음 · 훅은 hooks_setup.py uninstall 이 걷는다")
     return 0
 
 
